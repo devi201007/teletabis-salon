@@ -18,6 +18,7 @@ Akun demo setelah impor:
 
 - Admin: `admin@teletabis.id` / `Admin#2026`
 - Kasir: `kasir@teletabis.id` / `Kasir#2026`
+customer: bilqis@teletabis.id / Bilqis123#
 
 Segera ganti password demo setelah login. Pembatasan jam login admin/kasir saat ini **dinonaktifkan**. Untuk mengaktifkannya kembali, atur `LOGIN_HOURS_ENABLED=1` di `.env` lalu restart server. Nilai `0` (default) menonaktifkannya; fungsi pemeriksaan jam tetap tersedia di server.
 
@@ -43,7 +44,7 @@ Jalankan `npm run db:migrate` setelah mengimpor database dan sebelum server pert
 
 Admin dapat memfilter barang berdasarkan kategori atau nama, menambah/mengubah/menghapus barang, mengisi stok awal banyak barang, menambah stok, mengoreksi stok, dan melihat riwayat per barang. Barang yang masih digunakan oleh layanan tidak dapat dihapus. Mutasi stok dan pemakaian booking dicatat dengan saldo sebelum/sesudah, kasir/admin pencatat, serta nomor booking jika terkait. Di **Kelola Layanan**, admin dapat mengatur checklist barang dan jumlah pemakaian per booking.
 
-Saat kasir mengubah booking ke **dikonfirmasi** atau langsung ke **selesai**, stok barang habis pakai dikurangi atomik; alat tidak dipotong. Stok yang tidak cukup membatalkan seluruh perubahan status dan menampilkan nama barang serta jumlah yang kurang. Status yang berubah bolak-balik tidak memotong stok dua kali, sedangkan pembatalan booking yang sudah memotong stok mengembalikan pemakaian yang tersimpan pada snapshot. Booking selesai tampil pada bagian **Booking Selesai** yang tertutup secara default.
+Saat kasir mengubah booking ke **dikonfirmasi** atau langsung ke **selesai**, stok barang habis pakai dikurangi atomik; alat tidak dipotong. Stok yang tidak cukup membatalkan seluruh perubahan status dan menampilkan nama barang serta jumlah yang kurang. Kasir juga dapat mengubah status menjadi **ditolak** dan wajib mengisi alasan penolakan; pelanggan melihat alasan tersebut di daftar booking. Booking ditolak melepaskan slot, dan jika stok sebelumnya sudah dipotong, stok dikembalikan dari snapshot pemakaian. Status yang berubah bolak-balik tidak memotong stok dua kali, sedangkan pembatalan booking yang sudah memotong stok mengembalikan pemakaian yang tersimpan pada snapshot. Booking selesai tampil pada bagian **Booking Selesai** yang tertutup secara default.
 
 ## Fitur keamanan
 

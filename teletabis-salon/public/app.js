@@ -13,6 +13,14 @@ async function api(p,m='GET',b){
 const toast=(m,ok=true)=>{const t=$('#toast');t.textContent=m;t.className=ok?'ok':'err';t.hidden=false;setTimeout(()=>t.hidden=true,3500)};
 const tbl=(h,r)=>`<div class="tw"><table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')||'<tr><td colspan="'+h.length+'">Belum ada data</td></tr>'}</table></div>`;
 let me=null,services=[],adminServices=[],inventoryItems=[],currentIp='';
+const inventoryEditClicks=[];
+const inventoryEditClickWindow=10000,inventoryEditClickLimit=5;
+const inventoryEditClickCount=()=>{
+  const now=Date.now();
+  while(inventoryEditClicks.length&&now-inventoryEditClicks[0]>=inventoryEditClickWindow)inventoryEditClicks.shift();
+  return inventoryEditClicks.length
+};
+const inventoryEditClickWarning=()=>toast('Terlalu banyak tindakan mengubah barang. Tunggu sebentar lalu coba lagi.',false);
 
 function setupPasswordVisibility(){
   document.querySelectorAll('input[type="password"]').forEach(input=>{
@@ -118,17 +126,18 @@ async function load(){
   const staff=me.role!=='customer',b=await api('/bookings');
   const toRows=bookings=>bookings.map(x=>[
     esc(x.date),esc(x.time),esc(x.service),rp(x.price),esc(x.customer),
-    staff?`<select data-sel data-id="${x.id}" data-current="${esc(x.status)}"${x.status==='selesai'?' disabled':''}>${['menunggu','dikonfirmasi','selesai','batal'].map(o=>`<option${o===x.status?' selected':''}>${o}</option>`).join('')}</select>`:esc(x.status)
+    staff?`<select data-sel data-id="${x.id}" data-current="${esc(x.status)}"${x.status==='selesai'?' disabled':''}>${['menunggu','dikonfirmasi','selesai','batal','ditolak'].map(o=>`<option${o===x.status?' selected':''}>${o}</option>`).join('')}</select>`:esc(x.status),
+    esc(x.rejection_reason||'—')
   ]);
   if(!staff){
-    $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status'],toRows(b));
+    $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan'],toRows(b));
     return
   }
   const pending=b.filter(item=>item.status!=='selesai').sort((a,c)=>(a.date+' '+a.time).localeCompare(c.date+' '+c.time));
   const completed=b.filter(item=>item.status==='selesai').sort((a,c)=>(c.date+' '+c.time).localeCompare(a.date+' '+a.time));
   $('#booking-error').hidden=true;
-  $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status'],toRows(pending))+
-    `<details class="completed-bookings"><summary>Booking Selesai (${completed.length})</summary>${tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status'],toRows(completed))}</details>`
+  $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan'],toRows(pending))+
+    `<details class="completed-bookings"><summary>Booking Selesai (${completed.length})</summary>${tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan'],toRows(completed))}</details>`
 }
 
 async function loadAdminSecurity(){
@@ -247,8 +256,12 @@ const resetInventoryForm=()=>{
 };
 document.addEventListener('submit',async e=>{
   const f=e.target,id=f.id,d=fd(f);
-  if(!['f-login','f-reg','f-book','f-pw','f-delete-service','f-service','f-inventory','f-stock','f-initial-stock','f-service-materials'].includes(id))return;
+  if(!['f-login','f-reg','f-book','f-pw','f-delete-service','f-delete-inventory','f-service','f-inventory','f-stock','f-initial-stock','f-service-materials'].includes(id))return;
   e.preventDefault();
+  if(id==='f-inventory'&&d.id&&inventoryEditClickCount()>=inventoryEditClickLimit){
+    inventoryEditClickWarning();
+    return
+  }
   try{
     if(id==='f-login'){
       const session=await api('/login','POST',d);
@@ -260,6 +273,13 @@ document.addEventListener('submit',async e=>{
     else if(id==='f-book'){d.service_id=+d.service_id;await api('/bookings','POST',d);toast('Booking berhasil dibuat');f.reset();load()}
     else if(id==='f-pw'){await api('/password','POST',d);toast('Password berhasil diganti');f.reset();me.mustChange=false;$('#password-warning').hidden=true}
     else if(id==='f-delete-service'){await api('/admin/services/'+encodeURIComponent(d.serviceId),'DELETE',{password:d.password});$('#delete-service-dialog').close();f.reset();toast('Layanan dihapus dari katalog');await loadAdminServices()}
+    else if(id==='f-delete-inventory'){
+      await api('/admin/inventory/'+encodeURIComponent(d.inventoryId),'DELETE');
+      $('#delete-inventory-dialog').close();
+      f.reset();
+      toast('Barang dihapus dari daftar');
+      await loadInventory()
+    }
     else if(id==='f-service'){
       const serviceId=d.id,body=new FormData(f);
       body.delete('id');
@@ -330,6 +350,11 @@ document.addEventListener('click',async e=>{
     if(a==='verify'){const r=await api('/admin/verify');toast(r.ok?'Log audit utuh: tidak ada manipulasi ✔':'Log dimanipulasi! Entri #'+r.badId,r.ok)}
     if(a==='backup'){await api('/admin/backup','POST');toast('Backup dibuat');await loadAdminSecurity()}
     if(a==='edit-inventory'){
+      if(inventoryEditClickCount()>=inventoryEditClickLimit){
+        inventoryEditClickWarning();
+        return
+      }
+      inventoryEditClicks.push(Date.now());
       const item=inventoryItems.find(entry=>String(entry.id)===button.dataset.id);
       if(!item)throw new Error('Barang tidak ditemukan; muat ulang halaman');
       const form=$('#f-inventory');
@@ -348,11 +373,13 @@ document.addEventListener('click',async e=>{
     }
     if(a==='cancel-inventory-edit')resetInventoryForm();
     if(a==='delete-inventory'){
-      if(!window.confirm('Hapus '+button.dataset.name+' dari daftar barang? Riwayat stok tetap tersimpan.'))return;
-      await api('/admin/inventory/'+encodeURIComponent(button.dataset.id),'DELETE');
-      toast('Barang dihapus dari daftar');
-      await loadInventory()
+      const form=$('#f-delete-inventory');
+      form.reset();
+      form.elements.inventoryId.value=button.dataset.id;
+      $('#delete-inventory-name').textContent=button.dataset.name;
+      $('#delete-inventory-dialog').showModal()
     }
+    if(a==='cancel-delete-inventory')$('#delete-inventory-dialog').close();
     if(a==='inventory-logs'){
       $('#log-item').value=button.dataset.id;
       await loadInventoryLogs(button.dataset.id);
@@ -488,7 +515,14 @@ document.addEventListener('change',async e=>{
   if(!e.target.matches('[data-sel]'))return;
   const select=e.target,bookingError=$('#booking-error');
   try{
-    await api('/bookings/'+select.dataset.id,'PATCH',{status:select.value});
+    let rejectionReason='';
+    if(select.value==='ditolak'){
+      const entered=window.prompt('Masukkan alasan penolakan booking (wajib):');
+      if(entered===null){select.value=select.dataset.current;return}
+      rejectionReason=entered.trim();
+      if(!rejectionReason||rejectionReason.length>500)throw new Error('Alasan penolakan wajib diisi (maksimal 500 karakter)')
+    }
+    await api('/bookings/'+select.dataset.id,'PATCH',{status:select.value,rejection_reason:rejectionReason});
     bookingError.hidden=true;
     toast('Status diperbarui');
     await load()

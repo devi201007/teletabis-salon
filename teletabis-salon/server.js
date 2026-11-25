@@ -287,6 +287,10 @@ app.get(['/','/login','/layanan','/tentang-kami','/dashboard','/admin/inventory'
   res.sendFile(path.join(__dirname,'public',page))
 });
 const limiter=rateLimit({windowMs:60000,limit:20,message:{error:'Terlalu banyak permintaan, coba lagi nanti'}});
+const inventoryEditLimiter=rateLimit({
+  windowMs:10000,limit:5,
+  message:{error:'Terlalu banyak tindakan mengubah barang. Tunggu sebentar lalu coba lagi.'}
+});
 
 app.post('/api/register',limiter,asyncRoute(async(req,res)=>{
   const{name,email,phone,password}=req.body||{};
@@ -400,7 +404,7 @@ app.post('/api/bookings',auth,need('booking:create'),asyncRoute(async(req,res)=>
       const[serviceRows]=await connection.execute('SELECT price,discount_price FROM services WHERE id=? AND active=1 FOR UPDATE',[serviceId]);
       const service=serviceRows[0];
       if(!service)return null;
-      const[slots]=await connection.execute("SELECT COUNT(*) AS count FROM bookings WHERE booking_date=? AND booking_time=? AND status!='batal'",[date,time]);
+      const[slots]=await connection.execute("SELECT COUNT(*) AS count FROM bookings WHERE booking_date=? AND booking_time=? AND status NOT IN ('batal','ditolak')",[date,time]);
       if(Number(slots[0].count)>=3)return null;
       const price=service.discount_price==null?service.price:service.discount_price;
       const[created]=await connection.execute('INSERT INTO bookings(user_id,service_id,booking_date,booking_time,created,price) VALUES(?,?,?,?,?,?)',[req.user.id,serviceId,date,time,Date.now(),price]);
@@ -418,7 +422,7 @@ app.post('/api/bookings',auth,need('booking:create'),asyncRoute(async(req,res)=>
 
 app.get('/api/bookings',auth,asyncRoute(async(req,res)=>{
   const all=can(req.user.role,'booking:all');
-  const sql=`SELECT b.id,DATE_FORMAT(b.booking_date,'%Y-%m-%d') AS date,TIME_FORMAT(b.booking_time,'%H:%i') AS time,b.status,b.price,sv.name AS service,u.name AS customer
+  const sql=`SELECT b.id,DATE_FORMAT(b.booking_date,'%Y-%m-%d') AS date,TIME_FORMAT(b.booking_time,'%H:%i') AS time,b.status,b.rejection_reason,b.price,sv.name AS service,u.name AS customer
     FROM bookings b JOIN services sv ON sv.id=b.service_id JOIN users u ON u.id=b.user_id
     ${all?'':'WHERE b.user_id=?'} ORDER BY b.booking_date,b.booking_time`;
   res.json(await rows(sql,all?[]:[req.user.id]))
@@ -430,8 +434,11 @@ app.get('/api/inventory',auth,need('inventory:view'),asyncRoute(async(_req,res)=
   res.json(items.map(item=>({...item,stok:Number(item.stok),stok_minimum:Number(item.stok_minimum)})))
 }));
 app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,res)=>{
-  const status=(req.body||{}).status;
-  if(!['menunggu','dikonfirmasi','selesai','batal'].includes(status))return res.status(400).json({error:'Status tidak valid'});
+  const{status}=req.body||{};
+  const rejectionReason=String(req.body?.rejection_reason||'').trim();
+  if(!['menunggu','dikonfirmasi','selesai','batal','ditolak'].includes(status))return res.status(400).json({error:'Status tidak valid'});
+  if(status==='ditolak'&&(!rejectionReason||rejectionReason.length>500))
+    return res.status(400).json({error:'Alasan penolakan wajib diisi (maksimal 500 karakter)'});
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID booking tidak valid'});
   const result=await transaction(async connection=>{
     const[bookings]=await connection.execute(
@@ -477,7 +484,7 @@ app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,r
         }
         deducted=true
       }
-    }else if(status==='batal'&&Number(booking.stok_dipotong)){
+    }else if(['batal','ditolak'].includes(status)&&Number(booking.stok_dipotong)){
       const[usages]=await connection.execute(
         'SELECT inventory_id,nama_barang,jumlah_pakai FROM booking_inventory_usage WHERE booking_id=? ORDER BY inventory_id',
         [req.params.id]
@@ -491,7 +498,7 @@ app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,r
         await connection.execute('UPDATE inventory SET stok=? WHERE id=?',[after,usage.inventory_id]);
         await connection.execute(
           "INSERT INTO inventory_logs(inventory_id,booking_id,tipe,jumlah,stok_sebelum,stok_sesudah,nama_barang,keterangan,created_by) VALUES(?,?,'masuk',?,?,?,?,?,?)",
-          [usage.inventory_id,req.params.id,usage.jumlah_pakai,before,after,usage.nama_barang,'Pembatalan booking #'+req.params.id,req.user.id]
+          [usage.inventory_id,req.params.id,usage.jumlah_pakai,before,after,usage.nama_barang,(status==='ditolak'?'Penolakan':'Pembatalan')+' booking #'+req.params.id,req.user.id]
         )
       }
       await connection.execute('DELETE FROM booking_inventory_usage WHERE booking_id=?',[req.params.id]);
@@ -499,12 +506,12 @@ app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,r
     }
     const shouldBeCut=Number(booking.stok_dipotong)===1||deducted;
     await connection.execute(
-      'UPDATE bookings SET status=?,stok_dipotong=? WHERE id=?',
-      [status,refunded?0:(shouldBeCut?1:0),req.params.id]
+      'UPDATE bookings SET status=?,rejection_reason=?,stok_dipotong=? WHERE id=?',
+      [status,status==='ditolak'?rejectionReason:null,refunded?0:(shouldBeCut?1:0),req.params.id]
     );
     return{deducted,refunded}
   });
-  await audit(req.user.id,'BOOKING_STATUS','#'+req.params.id+' -> '+status,req.ip);
+  await audit(req.user.id,'BOOKING_STATUS','#'+req.params.id+' -> '+status+(status==='ditolak'?' | '+rejectionReason:''),req.ip);
   res.json({ok:true,...result})
 }));
 
@@ -540,7 +547,7 @@ app.post('/api/admin/inventory',auth,admin,asyncRoute(async(req,res)=>{
   await audit(req.user.id,'BARANG_DITAMBAH',item.name,req.ip);
   res.status(201).json({id:created.insertId})
 }));
-app.put('/api/admin/inventory/:id',auth,admin,asyncRoute(async(req,res)=>{
+app.put('/api/admin/inventory/:id',auth,admin,inventoryEditLimiter,asyncRoute(async(req,res)=>{
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID barang tidak valid'});
   const item=parseInventoryItem(req.body||{});
   await transaction(async connection=>{

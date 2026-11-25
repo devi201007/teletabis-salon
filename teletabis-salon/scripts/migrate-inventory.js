@@ -83,8 +83,20 @@ async function main(){
     if(!Number(bookings[0].count)){
       await connection.query('ALTER TABLE bookings ADD COLUMN stok_dipotong TINYINT(1) NOT NULL DEFAULT 0 AFTER status')
     }
+    const[statusColumns]=await connection.execute(
+      "SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bookings' AND COLUMN_NAME='status'"
+    );
+    if(!String(statusColumns[0]?.COLUMN_TYPE||'').includes("'ditolak'")){
+      await connection.query("ALTER TABLE bookings MODIFY COLUMN status ENUM('menunggu','dikonfirmasi','selesai','batal','ditolak') NOT NULL DEFAULT 'menunggu'")
+    }
+    const[reasonColumns]=await connection.execute(
+      "SELECT COUNT(*) AS count FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='bookings' AND COLUMN_NAME='rejection_reason'"
+    );
+    if(!Number(reasonColumns[0].count)){
+      await connection.query('ALTER TABLE bookings ADD COLUMN rejection_reason VARCHAR(500) NULL AFTER stok_dipotong')
+    }
     for(const sql of tables)await connection.query(sql);
-    console.log('Migrasi stok berhasil diterapkan.');
+    console.log('Migrasi stok dan alasan penolakan booking berhasil diterapkan.');
   }finally{
     if(connection)connection.release();
     await pool.end()

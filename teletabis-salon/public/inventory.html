@@ -32,4 +32,5 @@
 </div><div id="inventory-list"></div></section>
 <section class="card"><h2>Riwayat Stok</h2><label class="inventory-log-filter">Riwayat barang<select id="log-item"><option value="">Semua barang</option></select></label><div id="inventory-logs"></div></section>
 </main>
-<div id="toast" role="status" aria-live="polite" hidden></div><footer class="site-footer"><span>© 2026 Teletabis Salon</span><span>Waktunya merawat diri.</span></footer><script src="/app.js?v=inventory-materials-1"></script></body></html>
+<dialog class="confirm-dialog" id="delete-inventory-dialog"><form id="f-delete-inventory" method="dialog"><span class="eyebrow">KONFIRMASI ADMIN</span><h2>Hapus barang?</h2><p id="delete-inventory-name"></p><input type="hidden" name="inventoryId"><div class="dialog-actions"><button type="button" class="secondary-button" data-act="cancel-delete-inventory">Batal</button><button class="danger-button">Ya, hapus barang</button></div></form></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div><footer class="site-footer"><span>© 2026 Teletabis Salon</span><span>Waktunya merawat diri.</span></footer><script src="/app.js?v=inventory-delete-confirm-1"></script></body></html>
