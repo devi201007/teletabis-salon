@@ -287,10 +287,6 @@ app.get(['/','/login','/layanan','/tentang-kami','/dashboard','/admin/inventory'
   res.sendFile(path.join(__dirname,'public',page))
 });
 const limiter=rateLimit({windowMs:60000,limit:20,message:{error:'Terlalu banyak permintaan, coba lagi nanti'}});
-const inventoryEditLimiter=rateLimit({
-  windowMs:10000,limit:5,
-  message:{error:'Terlalu banyak tindakan mengubah barang. Tunggu sebentar lalu coba lagi.'}
-});
 
 app.post('/api/register',limiter,asyncRoute(async(req,res)=>{
   const{name,email,phone,password}=req.body||{};
@@ -385,47 +381,152 @@ app.post('/api/password',auth,limiter,asyncRoute(async(req,res)=>{
 }));
 
 app.post('/api/bookings',auth,need('booking:create'),asyncRoute(async(req,res)=>{
-  const{service_id:serviceId,date,time}=req.body||{};
-  if(!/^\d+$/.test(String(serviceId||''))||!/^\d{4}-\d{2}-\d{2}$/.test(date||'')||date<jakartaDate()||!/^(09|1\d|20):[0-5]\d$/.test(time||''))
+  const{date,time}=req.body||{};
+  const requestedServices=req.body?.service_ids??(req.body?.service_id==null?[]:[req.body.service_id]);
+  if(!Array.isArray(requestedServices)||requestedServices.length===0||
+     requestedServices.some(id=>!/^[1-9]\d*$/.test(String(id)))||
+     new Set(requestedServices.map(String)).size!==requestedServices.length||
+     !/^\d{4}-\d{2}-\d{2}$/.test(date||'')||date<jakartaDate()||!/^(09|1\d|20):[0-5]\d$/.test(time||''))
     return res.status(400).json({error:'Data booking tidak valid (jam operasional 09:00-20:59)'});
-  const recent=await row('SELECT COUNT(*) AS count FROM bookings WHERE user_id=? AND created>?',[req.user.id,Date.now()-36e5]);
+  const recent=await row('SELECT COUNT(DISTINCT created) AS count FROM bookings WHERE user_id=? AND created>?',[req.user.id,Date.now()-36e5]);
   if(Number(recent.count)>=5){
     await audit(req.user.id,'INDIKASI_PENIPUAN','>5 booking/jam',req.ip);
     return res.status(429).json({error:'Aktivitas mencurigakan terdeteksi, booking diblokir sementara'})
   }
   const lockConnection=await pool.getConnection();
   let slotLocked=false;
-  let bookingId;
+  let bookingIds=[];
+  const createdAt=Date.now();
   try{
     const[lockRows]=await lockConnection.query('SELECT GET_LOCK(?,5) AS acquired',['booking:'+date+':'+time]);
     if(lockRows[0].acquired!==1)return res.status(503).json({error:'Slot sedang diproses, coba lagi sebentar'});
     slotLocked=true;
-    bookingId=await transaction(async connection=>{
-      const[serviceRows]=await connection.execute('SELECT price,discount_price FROM services WHERE id=? AND active=1 FOR UPDATE',[serviceId]);
-      const service=serviceRows[0];
-      if(!service)return null;
-      const[slots]=await connection.execute("SELECT COUNT(*) AS count FROM bookings WHERE booking_date=? AND booking_time=? AND status NOT IN ('batal','ditolak')",[date,time]);
-      if(Number(slots[0].count)>=3)return null;
-      const price=service.discount_price==null?service.price:service.discount_price;
-      const[created]=await connection.execute('INSERT INTO bookings(user_id,service_id,booking_date,booking_time,created,price) VALUES(?,?,?,?,?,?)',[req.user.id,serviceId,date,time,Date.now(),price]);
-      return created.insertId
+    bookingIds=await transaction(async connection=>{
+      const placeholders=requestedServices.map(()=>'?').join(',');
+      const[serviceRows]=await connection.execute(
+        `SELECT id,price,discount_price FROM services WHERE id IN (${placeholders}) AND active=1 FOR UPDATE`,
+        requestedServices
+      );
+      if(serviceRows.length!==requestedServices.length)return [];
+      const[slots]=await connection.execute(
+        "SELECT COUNT(DISTINCT user_id) AS count FROM bookings WHERE booking_date=? AND booking_time=? AND status NOT IN ('batal','ditolak')",
+        [date,time]
+      );
+      const[existing]=await connection.execute(
+        "SELECT COUNT(*) AS count FROM bookings WHERE user_id=? AND booking_date=? AND booking_time=? AND status NOT IN ('batal','ditolak')",
+        [req.user.id,date,time]
+      );
+      if(Number(slots[0].count)>=3&&!Number(existing[0].count))return [];
+      const servicesById=new Map(serviceRows.map(service=>[String(service.id),service]));
+      const ids=[];
+      for(const requestedId of requestedServices){
+        const service=servicesById.get(String(requestedId));
+        const price=service.discount_price==null?service.price:service.discount_price;
+        const[created]=await connection.execute(
+          'INSERT INTO bookings(user_id,service_id,booking_date,booking_time,created,price) VALUES(?,?,?,?,?,?)',
+          [req.user.id,service.id,date,time,createdAt,price]
+        );
+        ids.push(created.insertId)
+      }
+      return ids
     })
   }finally{
     try{
       if(slotLocked)await lockConnection.query('SELECT RELEASE_LOCK(?)',['booking:'+date+':'+time])
     }finally{lockConnection.release()}
   }
-  if(!bookingId)return res.status(409).json({error:'Layanan tidak tersedia atau slot jam tersebut sudah penuh'});
-  await audit(req.user.id,'BOOKING_DIBUAT','#'+bookingId,req.ip);
-  res.json({id:bookingId})
+  if(!bookingIds.length)return res.status(409).json({error:'Layanan tidak tersedia atau slot jam tersebut sudah penuh'});
+  for(const bookingId of bookingIds)await audit(req.user.id,'BOOKING_DIBUAT','#'+bookingId,req.ip);
+  res.json({ids:bookingIds})
 }));
 
 app.get('/api/bookings',auth,asyncRoute(async(req,res)=>{
   const all=can(req.user.role,'booking:all');
-  const sql=`SELECT b.id,DATE_FORMAT(b.booking_date,'%Y-%m-%d') AS date,TIME_FORMAT(b.booking_time,'%H:%i') AS time,b.status,b.rejection_reason,b.price,sv.name AS service,u.name AS customer
+  const sql=`SELECT b.id,DATE_FORMAT(b.booking_date,'%Y-%m-%d') AS date,TIME_FORMAT(b.booking_time,'%H:%i') AS time,b.status,b.rejection_reason,b.price,sv.name AS service,u.name AS customer,b.service_id,b.stok_dipotong
     FROM bookings b JOIN services sv ON sv.id=b.service_id JOIN users u ON u.id=b.user_id
-    ${all?'':'WHERE b.user_id=?'} ORDER BY b.booking_date,b.booking_time`;
-  res.json(await rows(sql,all?[]:[req.user.id]))
+    ${all?'':'WHERE b.user_id=?'} ORDER BY b.booking_date,b.booking_time,b.id`;
+  const bookings=await rows(sql,all?[]:[req.user.id]);
+  if(!can(req.user.role,'inventory:view')){
+    return res.json(bookings.map(({service_id,stok_dipotong,...booking})=>booking))
+  }
+  const pending=bookings.filter(booking=>booking.status==='menunggu'&&!Number(booking.stok_dipotong));
+  const serviceIds=[...new Set(pending.map(booking=>String(booking.service_id)))];
+  const materialsByService=new Map();
+  if(serviceIds.length){
+    const materials=await rows(
+      `SELECT sm.service_id,i.nama_barang,i.satuan,sm.jumlah_pakai AS required_qty,i.stok AS available_qty
+       FROM service_materials sm JOIN inventory i ON i.id=sm.inventory_id
+       WHERE sm.service_id IN (${serviceIds.map(()=>'?').join(',')}) AND i.jenis='habis_pakai' AND i.deleted_at IS NULL
+       ORDER BY sm.service_id,i.nama_barang`,
+      serviceIds
+    );
+    for(const material of materials){
+      const serviceId=String(material.service_id);
+      if(!materialsByService.has(serviceId))materialsByService.set(serviceId,[]);
+      materialsByService.get(serviceId).push({
+        name:material.nama_barang,
+        unit:material.satuan,
+        required:Number(material.required_qty),
+        available:Number(material.available_qty)
+      })
+    }
+  }
+  res.json(bookings.map(({service_id,stok_dipotong,...booking})=>{
+    const materials=booking.status==='menunggu'&&!Number(stok_dipotong)
+      ?materialsByService.get(String(service_id))||[]
+      :[];
+    return{
+      ...booking,
+      stock_shortages:materials.length
+        ?materials.filter(material=>material.available<material.required)
+        :null
+    }
+  }))
+}));
+app.get('/api/bookings/:id/history',auth,asyncRoute(async(req,res)=>{
+  if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID booking tidak valid'});
+  const booking=await row(
+    'SELECT b.user_id,b.created,u.name AS customer FROM bookings b JOIN users u ON u.id=b.user_id WHERE b.id=?',
+    [req.params.id]
+  );
+  if(!booking)return res.status(404).json({error:'Booking tidak ditemukan'});
+  if(!can(req.user.role,'booking:all')&&String(booking.user_id)!==String(req.user.id))
+    return res.status(403).json({error:'Anda tidak memiliki izin'});
+  const detail='#'+req.params.id;
+  const entries=await rows(
+    `SELECT DATE_FORMAT(a.ts,'%Y-%m-%d %H:%i:%s') AS ts,a.action,a.detail,u.name AS actor
+     FROM audit_log a LEFT JOIN users u ON u.id=a.user_id
+     WHERE a.action IN ('BOOKING_DIBUAT','BOOKING_STATUS') AND (a.detail=? OR a.detail LIKE ?)
+     ORDER BY a.id`,
+    [detail,detail+' ->%']
+  );
+  if(!entries.some(entry=>entry.action==='BOOKING_DIBUAT')){
+    entries.unshift({
+      ts:new Date(Number(booking.created)).toISOString().slice(0,19).replace('T',' '),
+      action:'BOOKING_DIBUAT',detail,actor:booking.customer
+    })
+  }
+  const labels={menunggu:'Menunggu',dikonfirmasi:'Dikonfirmasi',selesai:'Selesai',batal:'Dibatalkan',ditolak:'Ditolak'};
+  const formatTimestamp=value=>{
+    const date=new Date(String(value).replace(' ','T')+'Z');
+    return new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',dateStyle:'medium',timeStyle:'short'}).format(date)
+  };
+  res.json(entries.map(entry=>{
+    if(entry.action==='BOOKING_DIBUAT')return{
+      ts:formatTimestamp(entry.ts),title:'Booking diajukan',status:'menunggu',status_label:labels.menunggu,
+      note:'Pengajuan booking berhasil dicatat.',actor:entry.actor||'—'
+    };
+    const match=/^#\d+ -> (menunggu|dikonfirmasi|selesai|batal|ditolak)(?: \| ([\s\S]*))?$/.exec(entry.detail);
+    if(!match)return{
+      ts:formatTimestamp(entry.ts),title:'Pembaruan booking',status:'',status_label:'',note:entry.detail,actor:entry.actor||'—'
+    };
+    const[,status,reason='']=match;
+    return{
+      ts:formatTimestamp(entry.ts),title:'Status booking diperbarui',status,status_label:labels[status],
+      note:reason?'Alasan penolakan: '+reason:'Status berubah menjadi '+labels[status]+'.',
+      actor:entry.actor||'—'
+    }
+  }))
 }));
 app.get('/api/inventory',auth,need('inventory:view'),asyncRoute(async(_req,res)=>{
   const items=await rows(
@@ -446,6 +547,8 @@ app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,r
     );
     const booking=bookings[0];
     if(!booking)throw Object.assign(new Error('Booking tidak ditemukan'),{status:404});
+    if(['batal','ditolak'].includes(booking.status))
+      throw Object.assign(new Error('Booking yang sudah dibatalkan atau ditolak tidak dapat diubah. Customer harus membuat booking baru.'),{status:409});
     let deducted=false,refunded=false;
     if(['dikonfirmasi','selesai'].includes(status)&&!Number(booking.stok_dipotong)){
       await connection.execute('SELECT id FROM services WHERE id=? FOR UPDATE',[booking.service_id]);
@@ -540,14 +643,21 @@ app.get('/api/admin/inventory',auth,admin,asyncRoute(async(_req,res)=>{
 }));
 app.post('/api/admin/inventory',auth,admin,asyncRoute(async(req,res)=>{
   const item=parseInventoryItem(req.body||{});
-  const[created]=await pool.execute(
-    'INSERT INTO inventory(nama_barang,kategori,jenis,satuan,stok,stok_minimum) VALUES(?,?,?,?,0,?)',
-    [item.name,item.category,item.type,item.unit,item.minimum]
-  );
+  const created=await transaction(async connection=>{
+    const[result]=await connection.execute(
+      'INSERT INTO inventory(nama_barang,kategori,jenis,satuan,stok,stok_minimum) VALUES(?,?,?,?,0,?)',
+      [item.name,item.category,item.type,item.unit,item.minimum]
+    );
+    await connection.execute(
+      "INSERT INTO inventory_logs(inventory_id,tipe,jumlah,stok_sebelum,stok_sesudah,nama_barang,keterangan,created_by) VALUES(?,'dibuat',0,0,0,?,?,?)",
+      [result.insertId,item.name,'Barang ditambahkan ke daftar',req.user.id]
+    );
+    return result
+  });
   await audit(req.user.id,'BARANG_DITAMBAH',item.name,req.ip);
   res.status(201).json({id:created.insertId})
 }));
-app.put('/api/admin/inventory/:id',auth,admin,inventoryEditLimiter,asyncRoute(async(req,res)=>{
+app.put('/api/admin/inventory/:id',auth,admin,asyncRoute(async(req,res)=>{
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID barang tidak valid'});
   const item=parseInventoryItem(req.body||{});
   await transaction(async connection=>{

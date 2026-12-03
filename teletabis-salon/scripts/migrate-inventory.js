@@ -96,6 +96,7 @@ async function main(){
       await connection.query('ALTER TABLE bookings ADD COLUMN rejection_reason VARCHAR(500) NULL AFTER stok_dipotong')
     }
     for(const sql of tables)await connection.query(sql);
+    await connection.query("ALTER TABLE inventory_logs MODIFY COLUMN tipe ENUM('masuk','keluar','koreksi','dibuat') NOT NULL");
     console.log('Migrasi stok dan alasan penolakan booking berhasil diterapkan.');
   }finally{
     if(connection)connection.release();

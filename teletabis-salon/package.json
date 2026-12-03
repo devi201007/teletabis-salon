@@ -5,6 +5,7 @@
   "main": "index.js",
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
+    "migrate": "npm run db:migrate",
     "db:migrate": "node scripts/migrate-inventory.js",
     "db:seed": "node scripts/seed-inventory.js",
     "start": "node server.js"

@@ -15,7 +15,7 @@
 <label>Jenis<select name="jenis" required><option value="habis_pakai">Habis pakai</option><option value="alat">Alat</option></select></label>
 <label>Satuan<input name="satuan" maxlength="30" placeholder="ml, gram, pcs" required></label>
 <label>Stok minimum<input name="stok_minimum" type="number" min="0" max="99999999.99" step="0.01" value="5" required></label>
-<div class="dialog-actions"><button id="inventory-submit">Tambah Barang</button><button class="secondary-button" type="button" data-act="cancel-inventory-edit" hidden>Batal edit</button></div>
+<div class="dialog-actions"><button id="inventory-submit" type="submit">Tambah Barang</button><button class="secondary-button" type="button" data-act="cancel-inventory-edit" hidden>Batal edit</button></div>
 </form></section>
 <section class="card"><h2>Tambah Stok atau Koreksi Stok</h2>
 <form id="f-stock" class="inventory-editor">
@@ -33,4 +33,4 @@
 <section class="card"><h2>Riwayat Stok</h2><label class="inventory-log-filter">Riwayat barang<select id="log-item"><option value="">Semua barang</option></select></label><div id="inventory-logs"></div></section>
 </main>
 <dialog class="confirm-dialog" id="delete-inventory-dialog"><form id="f-delete-inventory" method="dialog"><span class="eyebrow">KONFIRMASI ADMIN</span><h2>Hapus barang?</h2><p id="delete-inventory-name"></p><input type="hidden" name="inventoryId"><div class="dialog-actions"><button type="button" class="secondary-button" data-act="cancel-delete-inventory">Batal</button><button class="danger-button">Ya, hapus barang</button></div></form></dialog>
-<div id="toast" role="status" aria-live="polite" hidden></div><footer class="site-footer"><span>© 2026 Teletabis Salon</span><span>Waktunya merawat diri.</span></footer><script src="/app.js?v=inventory-delete-confirm-1"></script></body></html>
+<div id="toast" role="status" aria-live="polite" hidden></div><footer class="site-footer"><span>© 2026 Teletabis Salon</span><span>Waktunya merawat diri.</span></footer><script src="/app.js?v=inventory-add-flow-3"></script></body></html>

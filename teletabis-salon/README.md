@@ -10,14 +10,15 @@
 6. Isi data barang dan relasi pemakaian layanan dengan `npm run db:seed`.
 7. Jalankan `npm start`.
 8. Buka http://localhost:3000.
-cd C:\laragon\www\github\teletabis-salon\teletabis-salon
+cd C:\laragon\www\teletabis-salon\teletabis-salon
+npm run migrate
 
 Jika mengubah `DB_NAME` di `.env`, samakan nama database dengan yang dibuat di phpMyAdmin. Jangan unggah atau bagikan `.env` maupun `.datakey`. `.datakey` dibuat otomatis saat server pertama kali dijalankan; simpan cadangannya dengan aman karena diperlukan untuk membaca nomor HP yang terenkripsi.
 
 Akun demo setelah impor:
 
-- Admin: `admin@teletabis.id` / `Admin#2026`
-- Kasir: `kasir@teletabis.id` / `Kasir#2026`
+- Admin: `admin@teletabis.id` / `Admin_Teletabis#123`
+- Kasir: `kasir@teletabis.id` / `Kasir_Teletabis#2026   `
 customer: bilqis@teletabis.id / Bilqis123#
 
 Segera ganti password demo setelah login. Pembatasan jam login admin/kasir saat ini **dinonaktifkan**. Untuk mengaktifkannya kembali, atur `LOGIN_HOURS_ENABLED=1` di `.env` lalu restart server. Nilai `0` (default) menonaktifkannya; fungsi pemeriksaan jam tetap tersedia di server.
@@ -38,13 +39,13 @@ Konten halaman bisa diedit di `public/index.html`, `public/layanan.html`, `publi
 
 ## Kategori admin dan stok barang
 
-Dashboard admin menampilkan tiga kategori: **Stok Barang** membuka `/admin/inventory`, **Keamanan** memuat backup database, ganti password, audit trail, data pengguna, monitoring keamanan, dan kunci semua sesi, sedangkan **Kelola Layanan** berisi CRUD layanan. Daftar booking disembunyikan dari halaman admin; booking customer dan kasir tetap tersedia.
+Dashboard admin menampilkan tiga kategori: **Stok Barang** membuka `/admin/inventory`, **Keamanan** memuat backup database, ganti password, audit trail, data pengguna, monitoring keamanan, dan kunci semua sesi, sedangkan **Kelola Layanan** berisi CRUD layanan. Daftar booking disembunyikan dari halaman admin; booking customer dan kasir tetap tersedia. Customer dapat memilih beberapa layanan dalam satu pengajuan; setiap layanan tampil sebagai baris booking tersendiri pada waktu yang dipilih. Customer dan kasir dapat membuka timeline status booking yang memuat waktu, status, pelaku, dan alasan penolakan. Audit trail teknis tetap tersedia untuk admin.
 
 Jalankan `npm run db:migrate` setelah mengimpor database dan sebelum server pertama kali dijalankan; migrasi menambahkan tabel `inventory`, `service_materials`, `inventory_logs`, snapshot pemakaian booking, serta kolom `bookings.stok_dipotong` tanpa menghapus tabel stok lama. Setelah itu jalankan `npm run db:seed`. Seeder aman dijalankan ulang, membuat barang dengan stok 0, menetapkan ambang stok minimum, dan menghubungkan nama layanan yang cocok tanpa mengganti jumlah pemakaian yang sudah diubah admin. Layanan yang tidak cocok dicatat di log proses seed.
 
-Admin dapat memfilter barang berdasarkan kategori atau nama, menambah/mengubah/menghapus barang, mengisi stok awal banyak barang, menambah stok, mengoreksi stok, dan melihat riwayat per barang. Barang yang masih digunakan oleh layanan tidak dapat dihapus. Mutasi stok dan pemakaian booking dicatat dengan saldo sebelum/sesudah, kasir/admin pencatat, serta nomor booking jika terkait. Di **Kelola Layanan**, admin dapat mengatur checklist barang dan jumlah pemakaian per booking.
+Admin dapat memfilter barang berdasarkan kategori atau nama, menambah/mengubah/menghapus barang, mengisi stok awal banyak barang, menambah stok, mengoreksi stok, dan melihat riwayat per barang. Penambahan barang dicatat di riwayat sebagai aktivitas daftar barang. Barang yang masih digunakan oleh layanan tidak dapat dihapus. Mutasi stok dan pemakaian booking dicatat dengan saldo sebelum/sesudah, kasir/admin pencatat, serta nomor booking jika terkait. Daftar stok kasir diperbarui otomatis saat halaman sedang terbuka. Di **Kelola Layanan**, admin dapat mengatur checklist barang dan jumlah pemakaian per booking.
 
-Saat kasir mengubah booking ke **dikonfirmasi** atau langsung ke **selesai**, stok barang habis pakai dikurangi atomik; alat tidak dipotong. Stok yang tidak cukup membatalkan seluruh perubahan status dan menampilkan nama barang serta jumlah yang kurang. Kasir juga dapat mengubah status menjadi **ditolak** dan wajib mengisi alasan penolakan; pelanggan melihat alasan tersebut di daftar booking. Booking ditolak melepaskan slot, dan jika stok sebelumnya sudah dipotong, stok dikembalikan dari snapshot pemakaian. Status yang berubah bolak-balik tidak memotong stok dua kali, sedangkan pembatalan booking yang sudah memotong stok mengembalikan pemakaian yang tersimpan pada snapshot. Booking selesai tampil pada bagian **Booking Selesai** yang tertutup secara default.
+Saat kasir mengubah booking ke **dikonfirmasi** atau langsung ke **selesai**, stok barang habis pakai dikurangi atomik; alat tidak dipotong. Stok yang tidak cukup membatalkan seluruh perubahan status dan menampilkan nama barang serta jumlah yang kurang. Daftar booking di dashboard kasir dipisahkan berdasarkan seluruh status; booking menunggu menampilkan peringatan merah jika stok bahan habis pakai tidak mencukupi kebutuhan layanan. Kasir juga dapat mengubah status menjadi **ditolak** dan wajib mengisi alasan penolakan; pelanggan melihat alasan tersebut di daftar booking. Status **ditolak** dan **batal** bersifat final; customer perlu membuat booking baru untuk mengajukan kembali. Jika stok sudah terpotong sebelum booking ditolak atau dibatalkan, stok dikembalikan dari snapshot pemakaian.
 
 ## Fitur keamanan
 

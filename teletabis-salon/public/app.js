@@ -13,14 +13,6 @@ async function api(p,m='GET',b){
 const toast=(m,ok=true)=>{const t=$('#toast');t.textContent=m;t.className=ok?'ok':'err';t.hidden=false;setTimeout(()=>t.hidden=true,3500)};
 const tbl=(h,r)=>`<div class="tw"><table><tr>${h.map(x=>`<th>${x}</th>`).join('')}</tr>${r.map(x=>`<tr>${x.map(c=>`<td>${c}</td>`).join('')}</tr>`).join('')||'<tr><td colspan="'+h.length+'">Belum ada data</td></tr>'}</table></div>`;
 let me=null,services=[],adminServices=[],inventoryItems=[],currentIp='';
-const inventoryEditClicks=[];
-const inventoryEditClickWindow=10000,inventoryEditClickLimit=5;
-const inventoryEditClickCount=()=>{
-  const now=Date.now();
-  while(inventoryEditClicks.length&&now-inventoryEditClicks[0]>=inventoryEditClickWindow)inventoryEditClicks.shift();
-  return inventoryEditClicks.length
-};
-const inventoryEditClickWarning=()=>toast('Terlalu banyak tindakan mengubah barang. Tunggu sebentar lalu coba lagi.',false);
 
 function setupPasswordVisibility(){
   document.querySelectorAll('input[type="password"]').forEach(input=>{
@@ -110,7 +102,9 @@ function initDashboard(){
   $('#booking-panel').hidden=me.role==='admin';
   $('#password-warning').hidden=!me.mustChange;
   if(me.role==='customer'){
-    $('#booking-service').innerHTML=services.map(s=>`<option value="${s.id}">${esc(s.name)} — ${rp(s.discount_price??s.price)}</option>`).join('');
+    $('#booking-services').innerHTML=services.map(s=>
+      `<label class="booking-service-option"><input type="checkbox" name="service_ids" value="${s.id}"><span>${esc(s.name)} — ${rp(s.discount_price??s.price)}</span></label>`
+    ).join('');
     $('#booking-date').min=localToday()
   }
   if(me.role==='admin'){
@@ -118,26 +112,61 @@ function initDashboard(){
     initAdminCategories()
   }else{
     load().catch(e=>toast(e.message,false));
-    if(me.role==='kasir')loadCashierInventory().catch(e=>toast(e.message,false))
+    if(me.role==='kasir'){
+      loadCashierInventory().catch(e=>toast(e.message,false));
+      window.setInterval(()=>{
+        if(document.visibilityState==='visible')loadCashierInventory().catch(e=>toast(e.message,false))
+      },30000);
+      document.addEventListener('visibilitychange',()=>{
+        if(document.visibilityState==='visible')loadCashierInventory().catch(e=>toast(e.message,false))
+      })
+    }
   }
 }
 
 async function load(){
   const staff=me.role!=='customer',b=await api('/bookings');
-  const toRows=bookings=>bookings.map(x=>[
-    esc(x.date),esc(x.time),esc(x.service),rp(x.price),esc(x.customer),
-    staff?`<select data-sel data-id="${x.id}" data-current="${esc(x.status)}"${x.status==='selesai'?' disabled':''}>${['menunggu','dikonfirmasi','selesai','batal','ditolak'].map(o=>`<option${o===x.status?' selected':''}>${o}</option>`).join('')}</select>`:esc(x.status),
-    esc(x.rejection_reason||'—')
-  ]);
+  const statuses=[
+    {value:'menunggu',label:'Menunggu'},
+    {value:'dikonfirmasi',label:'Dikonfirmasi'},
+    {value:'selesai',label:'Selesai'},
+    {value:'batal',label:'Batal'},
+    {value:'ditolak',label:'Ditolak'}
+  ];
+  const toRows=bookings=>bookings.map(x=>{
+    const statusLabel=statuses.find(item=>item.value===x.status)?.label||x.status;
+    const status=staff
+      ?['batal','ditolak'].includes(x.status)
+        ?`<span class="booking-status-pill status-${esc(x.status)}" title="Status final">${esc(statusLabel)}</span>`
+        :`<select class="booking-status-select status-${esc(x.status)}" data-sel data-id="${x.id}" data-current="${esc(x.status)}"${x.status==='selesai'?' disabled':''}>${statuses.map(item=>`<option value="${item.value}"${item.value===x.status?' selected':''}>${item.label}</option>`).join('')}</select>`
+      :esc(x.status);
+    const stock=Array.isArray(x.stock_shortages)
+      ?x.stock_shortages.length
+        ?`<div class="booking-stock-warning" role="alert"><strong>⚠ Stok kurang</strong><ul>${x.stock_shortages.map(item=>`<li>${esc(item.name)}: tersedia ${stockNumber(item.available)} ${esc(item.unit)}, butuh ${stockNumber(item.required)} ${esc(item.unit)}</li>`).join('')}</ul></div>`
+        :'<span class="booking-stock-ready">Stok cukup</span>'
+      :'—';
+    return[
+      esc(x.date),esc(x.time),esc(x.service),rp(x.price),esc(x.customer),status,
+      esc(x.rejection_reason||'—'),...(staff?[stock]:[]),
+      `<button class="secondary-button" type="button" data-act="booking-history" data-id="${x.id}">Riwayat</button>`
+    ]
+  });
   if(!staff){
-    $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan'],toRows(b));
+    $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan','Riwayat'],toRows(b));
     return
   }
-  const pending=b.filter(item=>item.status!=='selesai').sort((a,c)=>(a.date+' '+a.time).localeCompare(c.date+' '+c.time));
-  const completed=b.filter(item=>item.status==='selesai').sort((a,c)=>(c.date+' '+c.time).localeCompare(a.date+' '+a.time));
   $('#booking-error').hidden=true;
-  $('#bk').innerHTML=tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan'],toRows(pending))+
-    `<details class="completed-bookings"><summary>Booking Selesai (${completed.length})</summary>${tbl(['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan'],toRows(completed))}</details>`
+  const headers=['Tanggal','Jam','Layanan','Nominal','Pelanggan','Status','Alasan penolakan','Kondisi stok','Riwayat'];
+  $('#bk').innerHTML=statuses.map(({value,label})=>{
+    const bookings=b.filter(item=>item.status===value).sort((a,c)=>{
+      const direction=value==='selesai'||value==='batal'||value==='ditolak'?-1:1;
+      return direction*(a.date+' '+a.time).localeCompare(c.date+' '+c.time)
+    });
+    return`<section class="booking-status-group status-group-${value}">
+      <h3><span class="booking-status-pill status-${value}">${label}</span><span class="booking-status-count">${bookings.length}</span></h3>
+      ${tbl(headers,toRows(bookings))}
+    </section>`
+  }).join('')
 }
 
 async function loadAdminSecurity(){
@@ -148,8 +177,12 @@ async function loadAdminSecurity(){
   $('#bkp').innerHTML=bk.map(f=>`<li>${esc(f.file)}<br><code>SHA-256: ${esc(f.sha256)}</code></li>`).join('')||'<li>Belum ada backup</li>';
 }
 async function loadAdminServices(){
-  const[inventory,serviceList]=await Promise.all([api('/admin/inventory'),api('/admin/services')]);
-  inventoryItems=inventory;
+  const inventoryPromise=api('/admin/inventory').catch(error=>({error}));
+  const[serviceList,inventoryResult]=await Promise.all([api('/admin/services'),inventoryPromise]);
+  if(inventoryResult.error){
+    inventoryItems=[];
+    toast('Daftar layanan dimuat, tetapi barang layanan tidak tersedia: '+inventoryResult.error.message,false)
+  }else inventoryItems=inventoryResult;
   adminServices=serviceList;
   $('#admin-services').innerHTML=tbl(['Foto','Layanan','Harga','Aksi'],serviceList.map(s=>[
     `<div class="service-admin-photo"><span class="service-no-image">${s.image_path?'Foto tidak ditemukan':'Belum ada foto'}</span>${s.image_path?`<img class="service-admin-thumb" src="${esc(s.image_path)}" alt="Foto ${esc(s.name)}" loading="lazy">`:''}</div>`,
@@ -226,7 +259,7 @@ async function loadInventoryLogs(inventoryId=''){
   const logs=await api('/admin/inventory/logs'+query);
   $('#inventory-logs').innerHTML=tbl(['Waktu','Barang','Jenis','Jumlah','Stok sebelum → sesudah','Keterangan','Booking','Dicatat oleh'],logs.map(item=>[
     esc(String(item.created_at).slice(0,19).replace('T',' ')),esc(item.nama_barang),esc(item.tipe),
-    `${Number(item.jumlah)>0?'+':''}${stockNumber(item.jumlah)}`,
+    item.tipe==='dibuat'?'—':`${Number(item.jumlah)>0?'+':''}${stockNumber(item.jumlah)}`,
     `${stockNumber(item.stok_sebelum)} → ${stockNumber(item.stok_sesudah)}`,esc(item.keterangan),
     item.booking_id?'#'+esc(item.booking_id):'—',esc(item.pembuat||'—')
   ]))
@@ -255,13 +288,9 @@ const resetInventoryForm=()=>{
   form.querySelector('[data-act="cancel-inventory-edit"]').hidden=true
 };
 document.addEventListener('submit',async e=>{
-  const f=e.target,id=f.id,d=fd(f);
+  const f=e.target,id=f.getAttribute('id'),d=fd(f);
   if(!['f-login','f-reg','f-book','f-pw','f-delete-service','f-delete-inventory','f-service','f-inventory','f-stock','f-initial-stock','f-service-materials'].includes(id))return;
   e.preventDefault();
-  if(id==='f-inventory'&&d.id&&inventoryEditClickCount()>=inventoryEditClickLimit){
-    inventoryEditClickWarning();
-    return
-  }
   try{
     if(id==='f-login'){
       const session=await api('/login','POST',d);
@@ -270,7 +299,14 @@ document.addEventListener('submit',async e=>{
       location.assign('/dashboard')
     }
     else if(id==='f-reg'){await api('/register','POST',d);toast('Pendaftaran berhasil, silakan masuk');f.reset()}
-    else if(id==='f-book'){d.service_id=+d.service_id;await api('/bookings','POST',d);toast('Booking berhasil dibuat');f.reset();load()}
+    else if(id==='f-book'){
+      d.service_ids=[...f.querySelectorAll('input[name="service_ids"]:checked')].map(input=>input.value);
+      if(!d.service_ids.length)throw new Error('Pilih setidaknya satu layanan');
+      await api('/bookings','POST',d);
+      toast('Booking berhasil dibuat');
+      f.reset();
+      await load()
+    }
     else if(id==='f-pw'){await api('/password','POST',d);toast('Password berhasil diganti');f.reset();me.mustChange=false;$('#password-warning').hidden=true}
     else if(id==='f-delete-service'){await api('/admin/services/'+encodeURIComponent(d.serviceId),'DELETE',{password:d.password});$('#delete-service-dialog').close();f.reset();toast('Layanan dihapus dari katalog');await loadAdminServices()}
     else if(id==='f-delete-inventory'){
@@ -348,13 +384,22 @@ document.addEventListener('click',async e=>{
     }
     if(a==='out'){await api('/logout','POST');sessionStorage.removeItem('teletabisSessionToken');location.assign('/');return}
     if(a==='verify'){const r=await api('/admin/verify');toast(r.ok?'Log audit utuh: tidak ada manipulasi ✔':'Log dimanipulasi! Entri #'+r.badId,r.ok)}
+    if(a==='booking-history'){
+      const entries=await api('/bookings/'+encodeURIComponent(button.dataset.id)+'/history');
+      $('#booking-history-title').textContent='Riwayat booking #'+button.dataset.id;
+      $('#booking-history-list').innerHTML=entries.length
+        ?`<ol class="booking-timeline">${entries.map(item=>`<li class="booking-timeline-item">
+          <span class="booking-timeline-dot${item.status?' status-'+esc(item.status):''}" aria-hidden="true"></span>
+          <div class="booking-timeline-content"><div class="booking-timeline-heading">
+            <strong>${esc(item.title)}</strong>${item.status_label?`<span class="booking-status-pill status-${esc(item.status)}">${esc(item.status_label)}</span>`:''}
+            <time>${esc(item.ts)}</time></div><p>${esc(item.note)}</p><small>Dicatat oleh ${esc(item.actor||'—')}</small>
+          </div></li>`).join('')}</ol>`
+        :'<p>Belum ada riwayat perubahan untuk booking ini.</p>';
+      $('#booking-history-dialog').showModal()
+    }
+    if(a==='close-booking-history')$('#booking-history-dialog').close();
     if(a==='backup'){await api('/admin/backup','POST');toast('Backup dibuat');await loadAdminSecurity()}
     if(a==='edit-inventory'){
-      if(inventoryEditClickCount()>=inventoryEditClickLimit){
-        inventoryEditClickWarning();
-        return
-      }
-      inventoryEditClicks.push(Date.now());
       const item=inventoryItems.find(entry=>String(entry.id)===button.dataset.id);
       if(!item)throw new Error('Barang tidak ditemukan; muat ulang halaman');
       const form=$('#f-inventory');
