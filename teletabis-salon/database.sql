@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS bookings (
   booking_date DATE NOT NULL,
   booking_time TIME NOT NULL,
   status ENUM('menunggu','dikonfirmasi','selesai','batal','ditolak') NOT NULL DEFAULT 'menunggu',
+  stok_dipotong TINYINT(1) NOT NULL DEFAULT 0,
   rejection_reason VARCHAR(500) NULL,
   created BIGINT UNSIGNED NOT NULL,
   price INT UNSIGNED NOT NULL,
@@ -123,11 +124,12 @@ CREATE TABLE IF NOT EXISTS audit_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO users (id,name,email,phone_enc,pass_hash,role,pw_changed) VALUES
-  (1,'Admin','admin@teletabis.id',NULL,'$2b$10$wPKqxikl5q1U6JOm7.f5juqsdfRz0sYdequAiSBQ6wcbvTybLv5rG','admin',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
-  (2,'Kasir','kasir@teletabis.id',NULL,'$2b$10$C5W7oRmx3lXo7K0OKb.wneViLswRYG/QGA8OfAJ2N3TTAX9ZqccIy','kasir',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED));
+  (1,'Admin','admin@teletabis.id',NULL,'$2b$10$WAdm0groCKorCmVywsWbNuZywru1UDxjH2K7vls7FxpDxAYAIibuG','admin',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
+  (2,'Kasir','kasir@teletabis.id',NULL,'$2b$10$tYu3.HVbMOmHeDEp7FU.IOrcOe/TPl.4jDt6e1a.meAAS74Oth2x6','kasir',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
+  (4,'Bilqis','bilqis@teletabis.id',NULL,'$2b$10$yDSTVPd93ABpzQ6roC8cJug9uFxNhfppunyP6atdH/Asz6c0Z0HIq','customer',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED));
 
 INSERT INTO pw_history (user_id,hash)
-SELECT id,pass_hash FROM users WHERE id IN (1,2)
+SELECT id,pass_hash FROM users WHERE id IN (1,2,4)
   AND NOT EXISTS (SELECT 1 FROM pw_history history WHERE history.user_id=users.id);
 
 INSERT IGNORE INTO services (name,price,discount_price,minutes,active,sort_order) VALUES
