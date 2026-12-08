@@ -20,6 +20,7 @@ Akun demo setelah impor:
 - Admin: `admin@teletabis.id` / `Admin_Teletabis#123`
 - Kasir: `kasir@teletabis.id` / `Kasir_Teletabis#2026`
 - Customer: `bilqis@teletabis.id` / `Bilqis123#`
+- Customer: 'bleeeh@teletabis.id' / 'Bilqis21#baik'
 
 Segera ganti password demo setelah login. Pembatasan jam login admin/kasir saat ini **dinonaktifkan**. Untuk mengaktifkannya kembali, atur `LOGIN_HOURS_ENABLED=1` di `.env` lalu restart server. Nilai `0` (default) menonaktifkannya; fungsi pemeriksaan jam tetap tersedia di server.
 
