@@ -36,9 +36,9 @@ async function init(){
   setupPasswordVisibility();
   try{const session=await api('/me');me=session.user;currentIp=session.ip}catch(e){if(e.status===401)sessionStorage.removeItem('teletabisSessionToken');else throw e}
   const staff=me&&me.role!=='customer';
-  if(me&&(page==='login'||staff&&page!=='dashboard'&&!(page==='inventory'&&me.role==='admin'))){location.replace('/dashboard');return}
+  if(me&&(page==='login'||staff&&page!=='dashboard'&&!(page==='inventory'&&me.role==='admin_operasional'))){location.replace('/dashboard');return}
   if(page==='dashboard'&&!me){location.replace('/login');return}
-  if(page==='inventory'&&(!me||me.role!=='admin')){location.replace(me?'/dashboard':'/login');return}
+  if(page==='inventory'&&(!me||me.role!=='admin_operasional')){location.replace(me?'/dashboard':'/login');return}
   if(page==='home'||page==='services'||page==='dashboard'&&me.role==='customer')services=await api('/services');
   renderNav(page);
   if(page==='home')renderHomeServices();
@@ -56,7 +56,7 @@ async function init(){
 function renderNav(page){
   const staff=me&&me.role!=='customer';
   $('.brand').href=staff?'/dashboard':'/';
-  const links=staff?me.role==='admin'&&page==='inventory'?'<a href="/dashboard">Kategori admin</a>':'':`<a href="/"${page==='home'?' aria-current="page"':''}>Beranda</a><a href="/layanan"${page==='services'?' aria-current="page"':''}>Layanan</a><a href="/tentang-kami"${page==='about'?' aria-current="page"':''}>Tentang kami</a>`;
+  const links=staff?me.role==='admin_operasional'&&page==='inventory'?'<a href="/dashboard">Kategori admin</a>':'':`<a href="/"${page==='home'?' aria-current="page"':''}>Beranda</a><a href="/layanan"${page==='services'?' aria-current="page"':''}>Layanan</a><a href="/tentang-kami"${page==='about'?' aria-current="page"':''}>Tentang kami</a>`;
   const account=me?`${!staff?'<a href="/dashboard">Dashboard</a>':''}<a href="/login" target="_blank" rel="noopener">Masuk di tab baru</a><span class="nav-user">${esc(me.name)} · <b>${esc(me.role)}</b></span><button class="nav-cta" data-act="out">Keluar</button>`:`<a class="nav-cta" href="/login"${page==='login'?' aria-current="page"':''}>Masuk</a>`;
   $('#nav').innerHTML=links+account;
 }
@@ -93,22 +93,23 @@ function renderServices(){
 
 function initDashboard(){
   document.querySelectorAll('[data-role]').forEach(el=>{el.hidden=el.dataset.role!==me.role});
-  const identity=`${me.role==='admin'?'Admin':me.role==='kasir'?'Kasir':'Pelanggan'} - ${me.name}`;
+  const identity=`${me.role==='admin_operasional'?'Admin Operasional':me.role==='admin_keamanan'?'Admin Keamanan':me.role==='kasir'?'Kasir':'Pelanggan'} - ${me.name}`;
   const watermark=$('#dashboard-watermark');
   $('#watermark-identity').textContent=identity;
   $('#watermark-ip').textContent=currentIp||'Tidak tersedia';
   watermark.hidden=false;
   $('#booking-title').textContent=me.role==='customer'?'Booking Saya':'Booking Kasir';
-  $('#booking-panel').hidden=me.role==='admin';
+  const isAdmin=me.role==='admin_operasional'||me.role==='admin_keamanan';
+  $('#booking-panel').hidden=isAdmin;
   $('#password-warning').hidden=!me.mustChange;
   if(me.role==='customer'){
     $('#booking-services').innerHTML=services.map(s=>
-      `<label class="booking-service-option"><input type="checkbox" name="service_ids" value="${s.id}"><span>${esc(s.name)} — ${rp(s.discount_price??s.price)}</span></label>`
+      `<div class="booking-service-entry"><label class="booking-service-option"><input type="checkbox" name="service_ids" value="${s.id}"><span>${esc(s.name)} — ${rp(s.discount_price??s.price)}</span></label>${s.optional_materials.length?`<fieldset class="booking-addons"><legend>Bahan opsional</legend>${s.optional_materials.map(option=>`<label class="booking-addon-option"><input type="checkbox" data-option-service="${s.id}" data-option-id="${option.id}" disabled><span>${esc(option.name)} + ${rp(option.additional_price)}</span></label>`).join('')}</fieldset>`:''}</div>`
     ).join('');
     $('#booking-date').min=localToday()
   }
-  if(me.role==='admin'){
-    $('#f-pw').hidden=true;
+  if(isAdmin){
+    $('#f-pw').hidden=false;
     initAdminCategories()
   }else{
     load().catch(e=>toast(e.message,false));
@@ -135,6 +136,9 @@ async function load(){
   ];
   const toRows=bookings=>bookings.map(x=>{
     const statusLabel=statuses.find(item=>item.value===x.status)?.label||x.status;
+    const serviceName=esc(x.service)+(x.optional_materials.length
+      ?`<small class="booking-option-list">Bahan tambahan: ${x.optional_materials.map(item=>esc(item.name)).join(', ')}</small>`
+      :'');
     const status=staff
       ?['batal','ditolak'].includes(x.status)
         ?`<span class="booking-status-pill status-${esc(x.status)}" title="Status final">${esc(statusLabel)}</span>`
@@ -146,7 +150,7 @@ async function load(){
         :'<span class="booking-stock-ready">Stok cukup</span>'
       :'—';
     return[
-      esc(x.date),esc(x.time),esc(x.service),rp(x.price),esc(x.customer),status,
+      esc(x.date),esc(x.time),serviceName,rp(x.price),esc(x.customer),status,
       esc(x.rejection_reason||'—'),...(staff?[stock]:[]),
       `<button class="secondary-button" type="button" data-act="booking-history" data-id="${x.id}">Riwayat</button>`
     ]
@@ -174,7 +178,7 @@ async function loadAdminSecurity(){
   $('#st').innerHTML=Object.entries(st).map(([k,v])=>`<div class="svc"><b>${v}</b><span>${esc(k)}</span></div>`).join('');
   $('#us').innerHTML=tbl(['Nama','Email','Role','HP (dekripsi)','Tersimpan di DB'],us.map(u=>[esc(u.name),esc(u.email),esc(u.role),esc(u.phone),`<code>${esc(u.phone_cipher)}</code>`]));
   $('#au').innerHTML=tbl(['Waktu','User','Aksi','Detail','IP'],au.map(x=>[esc(x.ts.slice(0,19).replace('T',' ')),esc(x.user_id??'-'),esc(x.action),esc(x.detail),esc(x.ip)]));
-  $('#bkp').innerHTML=bk.map(f=>`<li>${esc(f.file)}<br><code>SHA-256: ${esc(f.sha256)}</code></li>`).join('')||'<li>Belum ada backup</li>';
+  $('#bkp').innerHTML=bk.map(f=>`<li>${esc(f.file)}<br><code>SHA-256: ${esc(f.sha256)}</code><br><button class="secondary-button" type="button" data-act="restore-backup" data-file="${esc(f.file)}"${!/^[a-f0-9]{64}$/i.test(f.sha256)?' disabled':''}>Pulihkan backup ini</button></li>`).join('')||'<li>Belum ada backup</li>';
 }
 async function loadAdminServices(){
   const inventoryPromise=api('/admin/inventory').catch(error=>({error}));
@@ -193,12 +197,13 @@ async function loadAdminServices(){
 function initAdminCategories(){
   const show=()=>{
     const category=location.hash.slice(1);
-    const security=category==='security',servicesPage=category==='services';
+    const securityRole=me.role==='admin_keamanan',operationsRole=me.role==='admin_operasional';
+    const security=securityRole&&category==='security',servicesPage=operationsRole&&category==='services';
     $('#admin-categories').hidden=security||servicesPage;
     $('#admin-security').hidden=!security;
     $('#admin-services-page').hidden=!servicesPage;
-    $('#f-pw').hidden=!security;
-    $('#password-warning').hidden=!me.mustChange||!security;
+    $('#f-pw').hidden=false;
+    $('#password-warning').hidden=!me.mustChange;
     if(security)loadAdminSecurity().catch(e=>toast(e.message,false));
     if(servicesPage)loadAdminServices().catch(e=>toast(e.message,false))
   };
@@ -302,9 +307,14 @@ document.addEventListener('submit',async e=>{
     else if(id==='f-book'){
       d.service_ids=[...f.querySelectorAll('input[name="service_ids"]:checked')].map(input=>input.value);
       if(!d.service_ids.length)throw new Error('Pilih setidaknya satu layanan');
+      d.optional_materials=d.service_ids.map(serviceId=>({
+        service_id:serviceId,
+        inventory_ids:[...f.querySelectorAll(`[data-option-service="${CSS.escape(serviceId)}"]:checked`)].map(input=>input.dataset.optionId)
+      })).filter(selection=>selection.inventory_ids.length);
       await api('/bookings','POST',d);
       toast('Booking berhasil dibuat');
       f.reset();
+      f.querySelectorAll('[data-option-service]').forEach(input=>{input.disabled=true;input.checked=false});
       await load()
     }
     else if(id==='f-pw'){await api('/password','POST',d);toast('Password berhasil diganti');f.reset();me.mustChange=false;$('#password-warning').hidden=true}
@@ -354,7 +364,12 @@ document.addEventListener('submit',async e=>{
       const serviceId=d.serviceId;
       const materials=[...f.querySelectorAll('[data-material-check]:checked')].map(input=>{
         const quantity=f.querySelector(`[data-material-quantity="${CSS.escape(input.dataset.materialCheck)}"]`);
-        return{inventory_id:input.dataset.materialCheck,jumlah_pakai:quantity.value}
+        const type=f.querySelector(`[data-material-type="${CSS.escape(input.dataset.materialCheck)}"]`);
+        const price=f.querySelector(`[data-material-price="${CSS.escape(input.dataset.materialCheck)}"]`);
+        return{
+          inventory_id:input.dataset.materialCheck,jumlah_pakai:quantity.value,
+          optional:type.value==='optional',additional_price:price.value
+        }
       });
       await api('/admin/services/'+encodeURIComponent(serviceId)+'/materials','PUT',{materials});
       $('#service-materials-dialog').close();
@@ -399,6 +414,14 @@ document.addEventListener('click',async e=>{
     }
     if(a==='close-booking-history')$('#booking-history-dialog').close();
     if(a==='backup'){await api('/admin/backup','POST');toast('Backup dibuat');await loadAdminSecurity()}
+    if(a==='restore-backup'){
+      const file=button.dataset.file;
+      if(!window.confirm(`Pulihkan ${file}? Data saat ini akan diganti. Sistem membuat backup kondisi sekarang terlebih dahulu dan mengakhiri semua sesi.`))return;
+      const result=await api('/admin/restore','POST',{file});
+      sessionStorage.removeItem('teletabisSessionToken');
+      toast(`Backup dipulihkan. Cadangan sebelum restore: ${result.safety_backup}`);
+      window.setTimeout(()=>location.replace('/login'),1200)
+    }
     if(a==='edit-inventory'){
       const item=inventoryItems.find(entry=>String(entry.id)===button.dataset.id);
       if(!item)throw new Error('Barang tidak ditemukan; muat ulang halaman');
@@ -453,7 +476,8 @@ document.addEventListener('click',async e=>{
       $('#service-materials-name').textContent=service.name;
       $('#service-material-choices').innerHTML=inventoryItems.map(item=>{
         const material=used.get(String(item.id));
-        return `<label class="service-material-option"><input type="checkbox" data-material-check="${item.id}"${material?' checked':''}><span>${esc(item.nama_barang)} · ${esc(item.satuan)}${item.jenis==='alat'?' · alat':''}</span><input aria-label="Jumlah pakai ${esc(item.nama_barang)}" data-material-quantity="${item.id}" type="number" min="0.01" max="99999999.99" step="0.01" value="${material?material.jumlah_pakai:1}"${material?'':' disabled'}></label>`
+        const optional=material&&material.optional;
+        return `<div class="service-material-option"><input type="checkbox" data-material-check="${item.id}" aria-label="Pilih ${esc(item.nama_barang)}"${material?' checked':''}><span>${esc(item.nama_barang)} · ${esc(item.satuan)}${item.jenis==='alat'?' · alat':''}</span><select data-material-type="${item.id}" aria-label="Jenis pemakaian ${esc(item.nama_barang)}"${material?'':' disabled'}><option value="required"${!optional?' selected':''}>Wajib</option><option value="optional"${optional?' selected':''}${item.jenis==='alat'?' disabled':''}>Opsional</option></select><input aria-label="Jumlah pakai ${esc(item.nama_barang)}" data-material-quantity="${item.id}" type="number" min="0.01" max="99999999.99" step="0.01" value="${material?material.jumlah_pakai:1}"${material?'':' disabled'}><input aria-label="Biaya tambahan ${esc(item.nama_barang)}" data-material-price="${item.id}" type="number" min="1" max="4294967295" step="1" placeholder="Biaya Rp"${optional?'':' disabled'} value="${optional?material.additional_price:''}"></div>`
       }).join('');
       $('#service-materials-dialog').showModal()
     }
@@ -502,15 +526,22 @@ document.addEventListener('click',async e=>{
       resetServiceForm()
     }
     if(a==='panic'){
-      if(!window.confirm('Kunci semua sesi login di semua perangkat? Semua pengguna harus login ulang.'))return;
+      if(!window.confirm('Akhiri semua sesi Admin Operasional dan kasir? Admin Keamanan dan customer tidak akan terpengaruh.'))return;
       const result=await api('/admin/lock-sessions','POST',{});
-      toast(`${result.revoked} sesi berhasil dikunci`);
-      window.setTimeout(()=>location.replace('/login'),1200)
+      toast(`${result.revoked} sesi Admin Operasional dan kasir berhasil dikunci`)
     }
   }catch(x){toast(x.message,false)}
 });
 
 document.addEventListener('change',async e=>{
+  if(e.target.matches('input[name="service_ids"]')){
+    const options=[...document.querySelectorAll(`[data-option-service="${CSS.escape(e.target.value)}"]`)];
+    for(const option of options){
+      option.disabled=!e.target.checked;
+      if(!e.target.checked)option.checked=false
+    }
+    return
+  }
   if(e.target.matches('#f-inventory select[name="jenis"]')&&!$('#f-inventory').elements.id.value){
     $('#f-inventory').elements.stok_minimum.value=e.target.value==='alat'?'1':'5';
     return
@@ -524,8 +555,19 @@ document.addEventListener('change',async e=>{
   if(e.target.matches('#cashier-inventory-category')){renderCashierInventory();return}
   if(e.target.matches('#log-item')){loadInventoryLogs(e.target.value).catch(error=>toast(error.message,false));return}
   if(e.target.matches('[data-material-check]')){
-    const quantity=$(`#service-materials-dialog [data-material-quantity="${CSS.escape(e.target.dataset.materialCheck)}"]`);
+    const id=CSS.escape(e.target.dataset.materialCheck);
+    const quantity=$(`#service-materials-dialog [data-material-quantity="${id}"]`);
+    const type=$(`#service-materials-dialog [data-material-type="${id}"]`);
+    const price=$(`#service-materials-dialog [data-material-price="${id}"]`);
     quantity.disabled=!e.target.checked;
+    type.disabled=!e.target.checked;
+    price.disabled=!e.target.checked||type.value!=='optional';
+    return
+  }
+  if(e.target.matches('[data-material-type]')){
+    const id=CSS.escape(e.target.dataset.materialType);
+    const selected=$(`#service-materials-dialog [data-material-check="${id}"]`).checked;
+    $(`#service-materials-dialog [data-material-price="${id}"]`).disabled=!selected||e.target.value!=='optional';
     return
   }
   if(e.target.matches('[data-service-upload]')){

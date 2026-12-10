@@ -9,7 +9,7 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(190) NOT NULL,
   phone_enc TEXT NULL,
   pass_hash VARCHAR(100) NOT NULL,
-  role ENUM('customer','kasir','admin') NOT NULL DEFAULT 'customer',
+  role ENUM('customer','kasir','admin_operasional','admin_keamanan') NOT NULL DEFAULT 'customer',
   failed TINYINT UNSIGNED NOT NULL DEFAULT 0,
   locked_until BIGINT UNSIGNED NOT NULL DEFAULT 0,
   pw_changed BIGINT UNSIGNED NOT NULL,
@@ -124,12 +124,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT IGNORE INTO users (id,name,email,phone_enc,pass_hash,role,pw_changed) VALUES
-  (1,'Admin','admin@teletabis.id',NULL,'$2b$10$WAdm0groCKorCmVywsWbNuZywru1UDxjH2K7vls7FxpDxAYAIibuG','admin',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
+  (1,'Admin Operasional','admin@teletabis.id',NULL,'$2b$10$WAdm0groCKorCmVywsWbNuZywru1UDxjH2K7vls7FxpDxAYAIibuG','admin_operasional',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
   (2,'Kasir','kasir@teletabis.id',NULL,'$2b$10$tYu3.HVbMOmHeDEp7FU.IOrcOe/TPl.4jDt6e1a.meAAS74Oth2x6','kasir',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
+  (5,'Admin Keamanan','keamanan@teletabis.id',NULL,'$2a$10$qSN8Zxrlb7gnjQRaQdtDhe5RNV.Gl7uhET4g04fWbAW7n8uuiaDAy','admin_keamanan',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED)),
   (4,'Bilqis','bilqis@teletabis.id',NULL,'$2b$10$yDSTVPd93ABpzQ6roC8cJug9uFxNhfppunyP6atdH/Asz6c0Z0HIq','customer',CAST(UNIX_TIMESTAMP(CURRENT_TIMESTAMP(3))*1000 AS UNSIGNED));
 
 INSERT INTO pw_history (user_id,hash)
-SELECT id,pass_hash FROM users WHERE id IN (1,2,4)
+SELECT id,pass_hash FROM users WHERE id IN (1,2,4,5)
   AND NOT EXISTS (SELECT 1 FROM pw_history history WHERE history.user_id=users.id);
 
 INSERT IGNORE INTO services (name,price,discount_price,minutes,active,sort_order) VALUES

@@ -141,7 +141,12 @@ const audit=async(userId,action,detail,ip)=>{
   }
 };
 
-const permissions={customer:['booking:create','booking:own'],kasir:['booking:all','booking:update','inventory:view'],admin:['*']};
+const permissions={
+  customer:['booking:create','booking:own'],
+  kasir:['booking:all','booking:update','inventory:view'],
+  admin_operasional:['admin:operations','inventory:view'],
+  admin_keamanan:['admin:security']
+};
 const can=(role,permission)=>{
   const allowed=permissions[role]||[];
   return allowed.includes('*')||allowed.includes(permission)
@@ -362,7 +367,22 @@ app.post('/api/logout',auth,asyncRoute(async(req,res)=>{
 }));
 app.get('/api/me',auth,(req,res)=>res.json({user:publicUser(req.user),ip:req.ip}));
 app.get('/api/services',asyncRoute(async(_req,res)=>{
-  res.json(await rows('SELECT id,name,description,price,discount_price,minutes,image_path FROM services WHERE active=1 ORDER BY sort_order,id'))
+  const [serviceRows,optionRows]=await Promise.all([
+    rows('SELECT id,name,description,price,discount_price,minutes,image_path FROM services WHERE active=1 ORDER BY sort_order,id'),
+    rows(`SELECT som.service_id,som.inventory_id,som.jumlah_pakai,som.additional_price,i.nama_barang,i.satuan
+      FROM service_optional_materials som JOIN inventory i ON i.id=som.inventory_id
+      WHERE i.deleted_at IS NULL AND i.jenis='habis_pakai' ORDER BY som.service_id,i.nama_barang`)
+  ]);
+  const optionsByService=new Map();
+  for(const option of optionRows){
+    const serviceId=String(option.service_id);
+    if(!optionsByService.has(serviceId))optionsByService.set(serviceId,[]);
+    optionsByService.get(serviceId).push({
+      id:Number(option.inventory_id),name:option.nama_barang,unit:option.satuan,
+      quantity:Number(option.jumlah_pakai),additional_price:Number(option.additional_price)
+    })
+  }
+  res.json(serviceRows.map(service=>({...service,optional_materials:optionsByService.get(String(service.id))||[]})))
 }));
 
 app.post('/api/password',auth,limiter,asyncRoute(async(req,res)=>{
@@ -383,11 +403,24 @@ app.post('/api/password',auth,limiter,asyncRoute(async(req,res)=>{
 app.post('/api/bookings',auth,need('booking:create'),asyncRoute(async(req,res)=>{
   const{date,time}=req.body||{};
   const requestedServices=req.body?.service_ids??(req.body?.service_id==null?[]:[req.body.service_id]);
+  const requestedOptions=req.body?.optional_materials??[];
   if(!Array.isArray(requestedServices)||requestedServices.length===0||
      requestedServices.some(id=>!/^[1-9]\d*$/.test(String(id)))||
      new Set(requestedServices.map(String)).size!==requestedServices.length||
+     !Array.isArray(requestedOptions)||requestedOptions.length>requestedServices.length||
      !/^\d{4}-\d{2}-\d{2}$/.test(date||'')||date<jakartaDate()||!/^(09|1\d|20):[0-5]\d$/.test(time||''))
     return res.status(400).json({error:'Data booking tidak valid (jam operasional 09:00-20:59)'});
+  const requestedServiceIds=new Set(requestedServices.map(String));
+  const optionsByService=new Map();
+  for(const entry of requestedOptions){
+    if(!entry||!/^[1-9]\d*$/.test(String(entry.service_id))||!requestedServiceIds.has(String(entry.service_id))||
+       !Array.isArray(entry.inventory_ids)||entry.inventory_ids.length>200||
+       entry.inventory_ids.some(id=>!/^[1-9]\d*$/.test(String(id)))||
+       new Set(entry.inventory_ids.map(String)).size!==entry.inventory_ids.length||
+       optionsByService.has(String(entry.service_id)))
+      return res.status(400).json({error:'Pilihan bahan opsional tidak valid'});
+    optionsByService.set(String(entry.service_id),entry.inventory_ids.map(String))
+  }
   const recent=await row('SELECT COUNT(DISTINCT created) AS count FROM bookings WHERE user_id=? AND created>?',[req.user.id,Date.now()-36e5]);
   if(Number(recent.count)>=5){
     await audit(req.user.id,'INDIKASI_PENIPUAN','>5 booking/jam',req.ip);
@@ -421,11 +454,35 @@ app.post('/api/bookings',auth,need('booking:create'),asyncRoute(async(req,res)=>
       const ids=[];
       for(const requestedId of requestedServices){
         const service=servicesById.get(String(requestedId));
-        const price=service.discount_price==null?service.price:service.discount_price;
+        const selectedOptions=optionsByService.get(String(requestedId))||[];
+        let addOnPrice=0;
+        let optionalRows=[];
+        if(selectedOptions.length){
+          const[configuredOptions]=await connection.execute(
+            `SELECT som.inventory_id,som.jumlah_pakai,som.additional_price,i.nama_barang
+             FROM service_optional_materials som JOIN inventory i ON i.id=som.inventory_id
+             WHERE som.service_id=? AND som.inventory_id IN (${selectedOptions.map(()=>'?').join(',')})
+               AND i.deleted_at IS NULL AND i.jenis='habis_pakai' ORDER BY som.inventory_id FOR UPDATE`,
+            [service.id,...selectedOptions]
+          );
+          if(configuredOptions.length!==selectedOptions.length)
+            throw Object.assign(new Error('Pilihan bahan opsional sudah tidak tersedia. Muat ulang halaman.'),{status:409});
+          optionalRows=configuredOptions;
+          addOnPrice=optionalRows.reduce((total,option)=>total+Number(option.additional_price),0);
+        }
+        const price=Number(service.discount_price==null?service.price:service.discount_price)+addOnPrice;
+        if(!Number.isSafeInteger(price)||price>4294967295)
+          throw Object.assign(new Error('Total harga layanan dan bahan opsional melewati batas'),{status:400});
         const[created]=await connection.execute(
           'INSERT INTO bookings(user_id,service_id,booking_date,booking_time,created,price) VALUES(?,?,?,?,?,?)',
           [req.user.id,service.id,date,time,createdAt,price]
         );
+        for(const option of optionalRows){
+          await connection.execute(
+            'INSERT INTO booking_optional_materials(booking_id,inventory_id,nama_barang,jumlah_pakai,additional_price) VALUES(?,?,?,?,?)',
+            [created.insertId,option.inventory_id,option.nama_barang,option.jumlah_pakai,option.additional_price]
+          )
+        }
         ids.push(created.insertId)
       }
       return ids
@@ -446,10 +503,26 @@ app.get('/api/bookings',auth,asyncRoute(async(req,res)=>{
     FROM bookings b JOIN services sv ON sv.id=b.service_id JOIN users u ON u.id=b.user_id
     ${all?'':'WHERE b.user_id=?'} ORDER BY b.booking_date,b.booking_time,b.id`;
   const bookings=await rows(sql,all?[]:[req.user.id]);
-  if(!can(req.user.role,'inventory:view')){
-    return res.json(bookings.map(({service_id,stok_dipotong,...booking})=>booking))
+  const optionalByBooking=new Map();
+  if(bookings.length){
+    const options=await rows(
+      `SELECT booking_id,nama_barang,additional_price FROM booking_optional_materials
+       WHERE booking_id IN (${bookings.map(()=>'?').join(',')}) ORDER BY booking_id,inventory_id`,
+      bookings.map(booking=>booking.id)
+    );
+    for(const option of options){
+      const bookingId=String(option.booking_id);
+      if(!optionalByBooking.has(bookingId))optionalByBooking.set(bookingId,[]);
+      optionalByBooking.get(bookingId).push({name:option.nama_barang,additional_price:Number(option.additional_price)})
+    }
   }
-  const pending=bookings.filter(booking=>booking.status==='menunggu'&&!Number(booking.stok_dipotong));
+  const withOptions=bookings.map(booking=>({
+    ...booking,optional_materials:optionalByBooking.get(String(booking.id))||[]
+  }));
+  if(!can(req.user.role,'inventory:view')){
+    return res.json(withOptions.map(({service_id,stok_dipotong,...booking})=>booking))
+  }
+  const pending=withOptions.filter(booking=>booking.status==='menunggu'&&!Number(booking.stok_dipotong));
   const serviceIds=[...new Set(pending.map(booking=>String(booking.service_id)))];
   const materialsByService=new Map();
   if(serviceIds.length){
@@ -471,9 +544,27 @@ app.get('/api/bookings',auth,asyncRoute(async(req,res)=>{
       })
     }
   }
-  res.json(bookings.map(({service_id,stok_dipotong,...booking})=>{
+  const optionalStockByBooking=new Map();
+  const pendingIds=pending.map(booking=>booking.id);
+  if(pendingIds.length){
+    const selected=await rows(
+      `SELECT bom.booking_id,bom.nama_barang,bom.jumlah_pakai AS required_qty,i.satuan,i.stok AS available_qty
+       FROM booking_optional_materials bom JOIN inventory i ON i.id=bom.inventory_id
+       WHERE bom.booking_id IN (${pendingIds.map(()=>'?').join(',')}) AND i.deleted_at IS NULL
+       ORDER BY bom.booking_id,bom.inventory_id`,
+      pendingIds
+    );
+    for(const material of selected){
+      const bookingId=String(material.booking_id);
+      if(!optionalStockByBooking.has(bookingId))optionalStockByBooking.set(bookingId,[]);
+      optionalStockByBooking.get(bookingId).push({
+        name:material.nama_barang,unit:material.satuan,required:Number(material.required_qty),available:Number(material.available_qty)
+      })
+    }
+  }
+  res.json(withOptions.map(({service_id,stok_dipotong,...booking})=>{
     const materials=booking.status==='menunggu'&&!Number(stok_dipotong)
-      ?materialsByService.get(String(service_id))||[]
+      ?[...(materialsByService.get(String(service_id))||[]),...(optionalStockByBooking.get(String(booking.id))||[])]
       :[];
     return{
       ...booking,
@@ -556,13 +647,22 @@ app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,r
         'SELECT inventory_id,jumlah_pakai FROM service_materials WHERE service_id=? ORDER BY inventory_id',
         [booking.service_id]
       );
+      const[optionalMaterials]=await connection.execute(
+        'SELECT inventory_id,jumlah_pakai FROM booking_optional_materials WHERE booking_id=? ORDER BY inventory_id',
+        [req.params.id]
+      );
+      const totalUsage=new Map();
+      for(const material of [...materials,...optionalMaterials]){
+        const key=String(material.inventory_id);
+        totalUsage.set(key,(totalUsage.get(key)||0)+Number(material.jumlah_pakai))
+      }
       const locked=[];
-      for(const material of materials){
+      for(const[inventoryId,usage]of totalUsage){
         const[items]=await connection.execute(
-          'SELECT id,nama_barang,satuan,stok,jenis,deleted_at FROM inventory WHERE id=? FOR UPDATE',[material.inventory_id]
+          'SELECT id,nama_barang,satuan,stok,jenis,deleted_at FROM inventory WHERE id=? FOR UPDATE',[inventoryId]
         );
         if(items.length&&items[0].jenis==='habis_pakai'&&!items[0].deleted_at)
-          locked.push({...items[0],usage:Number(material.jumlah_pakai)})
+          locked.push({...items[0],usage})
       }
       const format=value=>Number(value).toLocaleString('id-ID',{maximumFractionDigits:2});
       const insufficient=locked.filter(item=>Math.round(Number(item.stok)*100)<Math.round(item.usage*100));
@@ -618,7 +718,8 @@ app.patch('/api/bookings/:id',auth,need('booking:update'),asyncRoute(async(req,r
   res.json({ok:true,...result})
 }));
 
-const admin=need('admin:*');
+const operationsAdmin=need('admin:operations');
+const securityAdmin=need('admin:security');
 const validInventoryId=value=>/^[1-9]\d*$/.test(String(value||''));
 const inventoryNumber=(value,label)=>{
   const number=Number(value);
@@ -637,11 +738,11 @@ const parseInventoryItem=form=>{
   const minimum=inventoryNumber(form.stok_minimum,'Stok minimum');
   return{name,category,type,unit,minimum}
 };
-app.get('/api/admin/inventory',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/inventory',auth,operationsAdmin,asyncRoute(async(_req,res)=>{
   const items=await rows('SELECT id,nama_barang,kategori,jenis,satuan,stok,stok_minimum FROM inventory WHERE deleted_at IS NULL ORDER BY kategori,nama_barang');
   res.json(items.map(item=>({...item,stok:Number(item.stok),stok_minimum:Number(item.stok_minimum)})))
 }));
-app.post('/api/admin/inventory',auth,admin,asyncRoute(async(req,res)=>{
+app.post('/api/admin/inventory',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   const item=parseInventoryItem(req.body||{});
   const created=await transaction(async connection=>{
     const[result]=await connection.execute(
@@ -657,12 +758,19 @@ app.post('/api/admin/inventory',auth,admin,asyncRoute(async(req,res)=>{
   await audit(req.user.id,'BARANG_DITAMBAH',item.name,req.ip);
   res.status(201).json({id:created.insertId})
 }));
-app.put('/api/admin/inventory/:id',auth,admin,asyncRoute(async(req,res)=>{
+app.put('/api/admin/inventory/:id',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID barang tidak valid'});
   const item=parseInventoryItem(req.body||{});
   await transaction(async connection=>{
     const[existing]=await connection.execute('SELECT id FROM inventory WHERE id=? AND deleted_at IS NULL FOR UPDATE',[req.params.id]);
     if(!existing.length)throw Object.assign(new Error('Barang tidak ditemukan'),{status:404});
+    if(item.type==='alat'){
+      const[optionalReferences]=await connection.execute(
+        'SELECT service_id FROM service_optional_materials WHERE inventory_id=? FOR UPDATE',[req.params.id]
+      );
+      if(optionalReferences.length)
+        throw Object.assign(new Error('Bahan opsional harus tetap berupa barang habis pakai.'),{status:409})
+    }
     await connection.execute(
       'UPDATE inventory SET nama_barang=?,kategori=?,jenis=?,satuan=?,stok_minimum=? WHERE id=?',
       [item.name,item.category,item.type,item.unit,item.minimum,req.params.id]
@@ -671,20 +779,22 @@ app.put('/api/admin/inventory/:id',auth,admin,asyncRoute(async(req,res)=>{
   await audit(req.user.id,'BARANG_DIUBAH','#'+req.params.id+' '+item.name,req.ip);
   res.json({ok:true})
 }));
-app.delete('/api/admin/inventory/:id',auth,admin,asyncRoute(async(req,res)=>{
+app.delete('/api/admin/inventory/:id',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID barang tidak valid'});
   const item=await transaction(async connection=>{
     const[items]=await connection.execute('SELECT id,nama_barang FROM inventory WHERE id=? AND deleted_at IS NULL FOR UPDATE',[req.params.id]);
     if(!items.length)throw Object.assign(new Error('Barang tidak ditemukan'),{status:404});
-    const[references]=await connection.execute('SELECT id FROM service_materials WHERE inventory_id=? FOR UPDATE',[req.params.id]);
-    if(references.length)throw Object.assign(new Error('Barang tidak dapat dihapus karena masih digunakan pada satu atau beberapa layanan.'),{status:409});
+    const[references]=await connection.execute('SELECT service_id FROM service_materials WHERE inventory_id=? FOR UPDATE',[req.params.id]);
+    const[optionalReferences]=await connection.execute('SELECT service_id FROM service_optional_materials WHERE inventory_id=? FOR UPDATE',[req.params.id]);
+    if(references.length||optionalReferences.length)
+      throw Object.assign(new Error('Barang tidak dapat dihapus karena masih digunakan pada satu atau beberapa layanan.'),{status:409});
     await connection.execute('UPDATE inventory SET deleted_at=CURRENT_TIMESTAMP WHERE id=?',[req.params.id]);
     return items[0]
   });
   await audit(req.user.id,'BARANG_DIHAPUS','#'+req.params.id+' '+item.nama_barang,req.ip);
   res.json({ok:true})
 }));
-app.patch('/api/admin/inventory/:id/stock',auth,admin,asyncRoute(async(req,res)=>{
+app.patch('/api/admin/inventory/:id/stock',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID barang tidak valid'});
   const type=req.body?.type;
   if(!['masuk','keluar','koreksi'].includes(type))return res.status(400).json({error:'Jenis mutasi tidak valid'});
@@ -709,7 +819,7 @@ app.patch('/api/admin/inventory/:id/stock',auth,admin,asyncRoute(async(req,res)=
   await audit(req.user.id,'STOK_DIUBAH',result.name+' '+type+' '+result.stock,req.ip);
   res.json({ok:true,...result})
 }));
-app.post('/api/admin/inventory/initial-stock',auth,admin,asyncRoute(async(req,res)=>{
+app.post('/api/admin/inventory/initial-stock',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   const items=req.body?.items;
   if(!Array.isArray(items)||items.length<1||items.length>200)
     throw Object.assign(new Error('Pilih 1 sampai 200 barang untuk mengisi stok awal'),{status:400});
@@ -744,44 +854,55 @@ app.post('/api/admin/inventory/initial-stock',auth,admin,asyncRoute(async(req,re
   await audit(req.user.id,'STOK_AWAL_DIISI',checked.length+' barang',req.ip);
   res.json({ok:true})
 }));
-app.get('/api/admin/inventory/logs',auth,admin,asyncRoute(async(req,res)=>{
+app.get('/api/admin/inventory/logs',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   const inventoryId=req.query.inventory_id;
   if(inventoryId&&!validInventoryId(inventoryId))return res.status(400).json({error:'ID barang tidak valid'});
   const filter=inventoryId?'WHERE l.inventory_id=?':'';
   res.json(await rows(`SELECT l.id,l.inventory_id,l.booking_id,l.tipe,l.jumlah,l.stok_sebelum,l.stok_sesudah,l.nama_barang,l.keterangan,l.created_at,u.name AS pembuat
     FROM inventory_logs l LEFT JOIN users u ON u.id=l.created_by ${filter} ORDER BY l.id DESC LIMIT 200`,inventoryId?[inventoryId]:[]))
 }));
-app.post('/api/admin/lock-sessions',auth,admin,asyncRoute(async(req,res)=>{
+app.post('/api/admin/lock-sessions',auth,securityAdmin,asyncRoute(async(req,res)=>{
   const removed=await transaction(async connection=>{
-    const[result]=await connection.execute('DELETE FROM sessions');
+    const[result]=await connection.execute(
+      "DELETE s FROM sessions s JOIN users u ON u.id=s.user_id WHERE u.role IN ('admin_operasional','kasir')"
+    );
     return result.affectedRows
   });
-  await audit(req.user.id,'SEMUA_SESI_DIKUNCI',String(removed)+' sesi',req.ip);
+  await audit(req.user.id,'SESI_ADMIN_OPERASIONAL_DAN_KASIR_DIKUNCI',String(removed)+' sesi',req.ip);
   res.json({ok:true,revoked:removed})
 }));
-app.get('/api/admin/services',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/services',auth,operationsAdmin,asyncRoute(async(_req,res)=>{
   const serviceRows=await rows('SELECT id,name,description,price,discount_price,minutes,image_path FROM services WHERE active=1 ORDER BY sort_order,id');
-  const materialRows=await rows(`SELECT sm.service_id,sm.inventory_id,sm.jumlah_pakai,i.nama_barang,i.satuan,i.jenis
+  const [materialRows,optionalRows]=await Promise.all([rows(`SELECT sm.service_id,sm.inventory_id,sm.jumlah_pakai,i.nama_barang,i.satuan,i.jenis
     FROM service_materials sm JOIN inventory i ON i.id=sm.inventory_id
-    WHERE i.deleted_at IS NULL ORDER BY sm.service_id,i.nama_barang`);
+    WHERE i.deleted_at IS NULL ORDER BY sm.service_id,i.nama_barang`),rows(`SELECT som.service_id,som.inventory_id,som.jumlah_pakai,som.additional_price,i.nama_barang,i.satuan,i.jenis
+    FROM service_optional_materials som JOIN inventory i ON i.id=som.inventory_id
+    WHERE i.deleted_at IS NULL ORDER BY som.service_id,i.nama_barang`)]);
   const materialsByService=new Map();
-  for(const material of materialRows){
+  for(const material of materialRows.map(item=>({...item,optional:false,additional_price:null})).concat(
+    optionalRows.map(item=>({...item,optional:true}))
+  )){
     if(!materialsByService.has(Number(material.service_id)))materialsByService.set(Number(material.service_id),[]);
     materialsByService.get(Number(material.service_id)).push({
       inventory_id:Number(material.inventory_id),nama_barang:material.nama_barang,satuan:material.satuan,
-      jenis:material.jenis,jumlah_pakai:Number(material.jumlah_pakai)
+      jenis:material.jenis,jumlah_pakai:Number(material.jumlah_pakai),optional:material.optional,
+      additional_price:material.additional_price==null?null:Number(material.additional_price)
     })
   }
   res.json(serviceRows.map(service=>({...service,materials:materialsByService.get(Number(service.id))||[]})))
 }));
-app.put('/api/admin/services/:id/materials',auth,admin,asyncRoute(async(req,res)=>{
+app.put('/api/admin/services/:id/materials',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   if(!validInventoryId(req.params.id))return res.status(400).json({error:'ID layanan tidak valid'});
   const materials=req.body?.materials;
   if(!Array.isArray(materials)||materials.length>200)
     return res.status(400).json({error:'Daftar barang layanan tidak valid'});
   const checked=materials.map(material=>{
     if(!validInventoryId(material?.inventory_id))throw Object.assign(new Error('ID barang tidak valid'),{status:400});
-    return{inventoryId:String(material.inventory_id),quantity:inventoryNumber(material.jumlah_pakai,'Jumlah pakai')}
+    const optional=material.optional===true;
+    const additionalPrice=optional?Number(material.additional_price):null;
+    if(optional&&(!Number.isSafeInteger(additionalPrice)||additionalPrice<1||additionalPrice>4294967295))
+      throw Object.assign(new Error('Biaya bahan opsional harus berupa harga bulat lebih besar dari nol'),{status:400});
+    return{inventoryId:String(material.inventory_id),quantity:inventoryNumber(material.jumlah_pakai,'Jumlah pakai'),optional,additionalPrice}
   });
   if(checked.some(material=>material.quantity<=0)||new Set(checked.map(material=>material.inventoryId)).size!==checked.length)
     return res.status(400).json({error:'Barang harus unik dan jumlah pakai harus lebih besar dari nol'});
@@ -790,22 +911,32 @@ app.put('/api/admin/services/:id/materials',auth,admin,asyncRoute(async(req,res)
     if(!services.length)throw Object.assign(new Error('Layanan tidak ditemukan'),{status:404});
     for(const material of checked){
       const[items]=await connection.execute(
-        'SELECT id FROM inventory WHERE id=? AND deleted_at IS NULL FOR UPDATE',[material.inventoryId]
+        'SELECT id,jenis FROM inventory WHERE id=? AND deleted_at IS NULL FOR UPDATE',[material.inventoryId]
       );
-      if(!items.length)throw Object.assign(new Error('Salah satu barang tidak ditemukan'),{status:404})
+      if(!items.length)throw Object.assign(new Error('Salah satu barang tidak ditemukan'),{status:404});
+      if(material.optional&&items[0].jenis!=='habis_pakai')
+        throw Object.assign(new Error('Bahan opsional harus berupa barang habis pakai'),{status:400})
     }
     await connection.execute('DELETE FROM service_materials WHERE service_id=?',[req.params.id]);
+    await connection.execute('DELETE FROM service_optional_materials WHERE service_id=?',[req.params.id]);
     for(const material of checked){
-      await connection.execute(
-        'INSERT INTO service_materials(service_id,inventory_id,jumlah_pakai) VALUES(?,?,?)',
-        [req.params.id,material.inventoryId,material.quantity]
-      )
+      if(material.optional){
+        await connection.execute(
+          'INSERT INTO service_optional_materials(service_id,inventory_id,jumlah_pakai,additional_price) VALUES(?,?,?,?)',
+          [req.params.id,material.inventoryId,material.quantity,material.additionalPrice]
+        )
+      }else{
+        await connection.execute(
+          'INSERT INTO service_materials(service_id,inventory_id,jumlah_pakai) VALUES(?,?,?)',
+          [req.params.id,material.inventoryId,material.quantity]
+        )
+      }
     }
   });
   await audit(req.user.id,'BAHAN_LAYANAN_DIUBAH','#'+req.params.id,req.ip);
   res.json({ok:true})
 }));
-app.post('/api/admin/services',auth,admin,upload.single('image'),asyncRoute(async(req,res)=>{
+app.post('/api/admin/services',auth,operationsAdmin,upload.single('image'),asyncRoute(async(req,res)=>{
   const service=parseService(req.body||{});
   const imagePath=await saveServiceImage(req.file);
   let result;
@@ -822,7 +953,7 @@ app.post('/api/admin/services',auth,admin,upload.single('image'),asyncRoute(asyn
   await audit(req.user.id,'LAYANAN_DITAMBAH','#'+result.insertId+' '+service.name,req.ip);
   res.status(201).json({id:result.insertId})
 }));
-app.put('/api/admin/services/:id',auth,admin,upload.single('image'),asyncRoute(async(req,res)=>{
+app.put('/api/admin/services/:id',auth,operationsAdmin,upload.single('image'),asyncRoute(async(req,res)=>{
   const service=parseService(req.body||{});
   const current=await row('SELECT image_path FROM services WHERE id=? AND active=1',[req.params.id]);
   if(!current)return res.status(404).json({error:'Layanan tidak ditemukan'});
@@ -840,7 +971,7 @@ app.put('/api/admin/services/:id',auth,admin,upload.single('image'),asyncRoute(a
   await audit(req.user.id,'LAYANAN_DIUBAH','#'+req.params.id+' '+service.name,req.ip);
   res.json({ok:true})
 }));
-app.put('/api/admin/services/:id/image',auth,admin,upload.single('image'),asyncRoute(async(req,res)=>{
+app.put('/api/admin/services/:id/image',auth,operationsAdmin,upload.single('image'),asyncRoute(async(req,res)=>{
   if(!req.file)return res.status(400).json({error:'Pilih foto layanan terlebih dahulu'});
   const current=await row('SELECT name,image_path FROM services WHERE id=? AND active=1',[req.params.id]);
   if(!current)return res.status(404).json({error:'Layanan tidak ditemukan'});
@@ -855,14 +986,14 @@ app.put('/api/admin/services/:id/image',auth,admin,upload.single('image'),asyncR
   await audit(req.user.id,'FOTO_LAYANAN_DIUNGGAH','#'+req.params.id+' '+current.name,req.ip);
   res.json({ok:true,image_path:imagePath})
 }));
-app.delete('/api/admin/services/:id',auth,admin,asyncRoute(async(req,res)=>{
+app.delete('/api/admin/services/:id',auth,operationsAdmin,asyncRoute(async(req,res)=>{
   if(!bcrypt.compareSync(String(req.body?.password||''),req.user.pass_hash))return res.status(401).json({error:'Password admin salah'});
   const result=await execute('UPDATE services SET active=0 WHERE id=? AND active=1',[req.params.id]);
   if(!result.affectedRows)return res.status(404).json({error:'Layanan tidak ditemukan atau sudah dihapus'});
   await audit(req.user.id,'LAYANAN_DIHAPUS','#'+req.params.id,req.ip);
   res.json({ok:true})
 }));
-app.get('/api/admin/stats',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/stats',auth,securityAdmin,asyncRoute(async(_req,res)=>{
   const counts=await rows("SELECT action,COUNT(*) AS count FROM audit_log WHERE ts>UTC_TIMESTAMP()-INTERVAL 1 DAY GROUP BY action");
   const byAction=Object.fromEntries(counts.map(item=>[item.action,Number(item.count)]));
   const users=await row('SELECT COUNT(*) AS count FROM users');
@@ -874,14 +1005,14 @@ app.get('/api/admin/stats',auth,admin,asyncRoute(async(_req,res)=>{
     'Indikasi penipuan (24 jam)':byAction.INDIKASI_PENIPUAN||0
   })
 }));
-app.get('/api/admin/users',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/users',auth,securityAdmin,asyncRoute(async(_req,res)=>{
   const users=await rows('SELECT id,name,email,role,phone_enc FROM users ORDER BY id');
   res.json(users.map(user=>({id:user.id,name:user.name,email:user.email,role:user.role,phone:decrypt(user.phone_enc),phone_cipher:user.phone_enc?user.phone_enc.slice(0,24)+'…':'Tidak tersedia'})))
 }));
-app.get('/api/admin/audit',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/audit',auth,securityAdmin,asyncRoute(async(_req,res)=>{
   res.json(await rows('SELECT ts,user_id,action,detail,ip FROM audit_log ORDER BY id DESC LIMIT 50'))
 }));
-app.get('/api/admin/verify',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/verify',auth,securityAdmin,asyncRoute(async(_req,res)=>{
   const log=await rows('SELECT id,ts,user_id,action,detail,prev_hash,hash FROM audit_log ORDER BY id');
   let previous='GENESIS';
   for(const entry of log){
@@ -893,16 +1024,20 @@ app.get('/api/admin/verify',auth,admin,asyncRoute(async(_req,res)=>{
   res.json({ok:true})
 }));
 const backupsDirectory=path.join(__dirname,'backups');
-app.post('/api/admin/backup',auth,admin,asyncRoute(async(req,res)=>{
+const backupTables=[
+  'users','pw_history','sessions','services','bookings','inventory','service_materials',
+  'service_optional_materials','booking_optional_materials','booking_inventory_usage',
+  'inventory_logs','inventory_items','inventory_movements','audit_log'
+];
+const createDatabaseBackup=async()=>{
   fs.mkdirSync(backupsDirectory,{recursive:true});
   const filename=`salon-${Date.now()}.sql`;
   const filepath=path.join(backupsDirectory,filename);
-  const tables=['users','pw_history','sessions','services','bookings','inventory','service_materials','booking_inventory_usage','inventory_logs','inventory_items','inventory_movements','audit_log'];
   const dump=[];
   const connection=await pool.getConnection();
   try{
     dump.push('SET FOREIGN_KEY_CHECKS=0;');
-    for(const table of tables){
+    for(const table of backupTables){
       const[definition]=await connection.query('SHOW CREATE TABLE `'+table+'`');
       dump.push('-- '+table,definition[0]['Create Table'].replace(/^CREATE TABLE /,'CREATE TABLE IF NOT EXISTS ')+';');
       const[data]=await connection.query('SELECT * FROM `'+table+'`');
@@ -912,13 +1047,139 @@ app.post('/api/admin/backup',auth,admin,asyncRoute(async(req,res)=>{
     dump.push('SET FOREIGN_KEY_CHECKS=1;')
   }finally{connection.release()}
   await fs.promises.writeFile(filepath,dump.join('\n')+'\n',{flag:'wx'});
-  await fs.promises.writeFile(filepath+'.sha256',sha(await fs.promises.readFile(filepath)));
+  const checksum=sha(await fs.promises.readFile(filepath));
+  await fs.promises.writeFile(filepath+'.sha256',checksum);
+  return{filename,checksum}
+};
+const splitSqlValues=source=>{
+  const values=[];
+  let start=0,quoted=false;
+  for(let index=0;index<source.length;index++){
+    const character=source[index];
+    if(quoted&&character==='\\'){index++;continue}
+    if(character==="'"){quoted=!quoted;continue}
+    if(character===','&&!quoted){values.push(source.slice(start,index).trim());start=index+1}
+  }
+  if(quoted)throw new Error('Data backup berisi teks yang tidak lengkap');
+  values.push(source.slice(start).trim());
+  return values.map(token=>{
+    if(token==='NULL')return null;
+    if(/^-?\d+(?:\.\d+)?$/.test(token))return Number(token);
+    if(/^X'[a-f0-9]*'$/i.test(token))return Buffer.from(token.slice(2,-1),'hex');
+    if(token.length>=2&&token[0]==="'"&&token[token.length-1]==="'"){
+      let value='';
+      for(let index=1;index<token.length-1;index++){
+        const character=token[index];
+        if(character==='\\'&&index+1<token.length-1){
+          const escaped=token[++index];
+          value+=({0:'\0',b:'\b',n:'\n',r:'\r',t:'\t',Z:'\x1a','\\':'\\',"'":"'",'"':'"'})[escaped]??escaped
+        }else if(character==="'"&&token[index+1]==="'"){value+="'";index++}
+        else value+=character
+      }
+      return value
+    }
+    throw new Error('Format data backup tidak didukung')
+  })
+};
+const parseBackupData=contents=>{
+  const records=new Map(backupTables.map(table=>[table,[]]));
+  for(const line of contents.split(/\r?\n/)){
+    if(!line.startsWith('INSERT INTO '))continue;
+    const match=/^INSERT INTO `([a-z0-9_]+)` \((.+)\) VALUES \((.*)\);$/i.exec(line);
+    if(!match||!records.has(match[1]))throw new Error('Pernyataan data backup tidak valid');
+    const columns=match[2].split(',').map(column=>{
+      const parsed=/^`([a-z0-9_]+)`$/i.exec(column.trim());
+      if(!parsed)throw new Error('Kolom backup tidak valid');
+      return parsed[1]
+    });
+    const values=splitSqlValues(match[3]);
+    if(columns.length!==values.length||new Set(columns).size!==columns.length)
+      throw new Error('Kolom dan nilai pada backup tidak cocok');
+    const record=Object.fromEntries(columns.map((column,index)=>[column,values[index]]));
+    if(match[1]==='users'&&record.role==='admin')record.role='admin_operasional';
+    if(match[1]!=='sessions')records.get(match[1]).push(record)
+  }
+  if(!records.get('users').length)throw new Error('Backup tidak berisi data pengguna');
+  if([...records.values()].some(tableRows=>tableRows.length>100000))
+    throw new Error('Backup melewati batas jumlah data yang dapat dipulihkan');
+  return records
+};
+const loadDatabaseBackup=async file=>{
+  if(typeof file!=='string'||!/^salon-\d+\.sql$/.test(file))
+    throw Object.assign(new Error('Nama file backup tidak valid'),{status:400});
+  const filepath=path.join(backupsDirectory,file);
+  if(path.dirname(filepath)!==backupsDirectory||!fs.existsSync(filepath))
+    throw Object.assign(new Error('File backup tidak ditemukan'),{status:404});
+  const stat=await fs.promises.stat(filepath);
+  if(stat.size>100*1024*1024)throw Object.assign(new Error('Ukuran backup melewati batas 100 MB'),{status:400});
+  if(!fs.existsSync(filepath+'.sha256'))
+    throw Object.assign(new Error('Checksum backup tidak tersedia'),{status:400});
+  const contents=await fs.promises.readFile(filepath,'utf8');
+  const expected=(await fs.promises.readFile(filepath+'.sha256','utf8')).trim().toLowerCase();
+  if(!/^[a-f0-9]{64}$/.test(expected)||sha(Buffer.from(contents,'utf8'))!==expected)
+    throw Object.assign(new Error('Checksum backup tidak cocok; data tidak dipulihkan'),{status:400});
+  let records;
+  try{records=parseBackupData(contents)}catch(error){
+    throw Object.assign(error,{status:400})
+  }
+  return{file,records}
+};
+const restoreDatabaseBackup=async records=>{
+  const connection=await pool.getConnection();
+  try{
+    await connection.query('SET FOREIGN_KEY_CHECKS=0');
+    await connection.beginTransaction();
+    for(const table of [...backupTables].reverse())await connection.query('DELETE FROM `'+table+'`');
+    for(const table of backupTables){
+      for(const record of records.get(table)){
+        const columns=Object.keys(record);
+        const placeholders=columns.map(()=>'?').join(',');
+        await connection.execute(
+          `INSERT INTO \`${table}\` (${columns.map(column=>'`'+column+'`').join(',')}) VALUES (${placeholders})`,
+          columns.map(column=>record[column])
+        )
+      }
+    }
+    if(!records.get('users').some(user=>user.role==='admin_keamanan')){
+      const[result]=await connection.execute(
+        "INSERT INTO users(name,email,phone_enc,pass_hash,role,pw_changed) VALUES('Admin Keamanan','keamanan@teletabis.id',NULL,'$2a$10$qSN8Zxrlb7gnjQRaQdtDhe5RNV.Gl7uhET4g04fWbAW7n8uuiaDAy','admin_keamanan',?)",
+        [Date.now()]
+      );
+      await connection.execute('INSERT INTO pw_history(user_id,hash) SELECT id,pass_hash FROM users WHERE id=?',[result.insertId])
+    }
+    if(!records.get('users').some(user=>user.role==='admin_operasional')){
+      const[result]=await connection.execute(
+        "INSERT INTO users(name,email,phone_enc,pass_hash,role,pw_changed) VALUES('Admin Operasional','admin@teletabis.id',NULL,'$2b$10$WAdm0groCKorCmVywsWbNuZywru1UDxjH2K7vls7FxpDxAYAIibuG','admin_operasional',?)",
+        [Date.now()]
+      );
+      await connection.execute('INSERT INTO pw_history(user_id,hash) SELECT id,pass_hash FROM users WHERE id=?',[result.insertId])
+    }
+    await connection.commit()
+  }catch(error){
+    await connection.rollback();
+    throw error
+  }finally{
+    try{await connection.query('SET FOREIGN_KEY_CHECKS=1')}
+    finally{connection.release()}
+  }
+};
+app.post('/api/admin/backup',auth,securityAdmin,asyncRoute(async(req,res)=>{
+  const{filename}=await createDatabaseBackup();
   await audit(req.user.id,'BACKUP_DIBUAT',filename,req.ip);
-  res.json({ok:true})
+  res.json({ok:true,filename})
 }));
-app.get('/api/admin/backups',auth,admin,asyncRoute(async(_req,res)=>{
+app.get('/api/admin/backups',auth,securityAdmin,asyncRoute(async(_req,res)=>{
   const files=fs.existsSync(backupsDirectory)?fs.readdirSync(backupsDirectory).filter(file=>file.endsWith('.sql')).sort().reverse():[];
   res.json(files.map(file=>({file,sha256:fs.existsSync(path.join(backupsDirectory,file+'.sha256'))?fs.readFileSync(path.join(backupsDirectory,file+'.sha256'),'utf8'):'Checksum tidak tersedia'})))
+}));
+app.post('/api/admin/restore',auth,securityAdmin,asyncRoute(async(req,res)=>{
+  const file=String(req.body?.file||'');
+  const backup=await loadDatabaseBackup(file);
+  const safetyBackup=await createDatabaseBackup();
+  await restoreDatabaseBackup(backup.records);
+  const actor=await row('SELECT id FROM users WHERE id=? AND email=?',[req.user.id,req.user.email]);
+  await audit(actor?.id||null,'BACKUP_DIPULIHKAN',file+'; cadangan sebelum restore: '+safetyBackup.filename,req.ip);
+  res.json({ok:true,restored:file,safety_backup:safetyBackup.filename})
 }));
 
 app.use((error,_req,res,_next)=>{

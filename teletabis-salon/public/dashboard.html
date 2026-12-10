@@ -6,7 +6,7 @@
 <body data-page="dashboard"><header class="site-header"><a class="brand" href="/" aria-label="Teletabis Salon — Dashboard"><img src="/logo.png" alt=""><span>Teletabis <small>BEAUTY STUDIO</small></span></a><nav id="nav" aria-label="Navigasi utama"></nav></header>
 <main id="app"><aside class="dashboard-watermark" id="dashboard-watermark" hidden><span>LOGIN SEBAGAI</span><b id="watermark-identity"></b><span>IP: <b id="watermark-ip"></b></span></aside>
 <p class="warn" id="password-warning" hidden>Password Anda sudah lebih dari 90 hari. Mohon segera diganti.</p>
-<form class="card" id="f-book" data-role="customer" hidden><h2>Booking Treatment</h2><fieldset class="booking-services"><legend>Pilih satu atau beberapa layanan</legend><div id="booking-services"></div></fieldset><input type="date" name="date" id="booking-date" required><input type="time" name="time" min="09:00" max="20:59" required><button>Pesan</button></form>
+<form class="card" id="f-book" data-role="customer" hidden><h2>Booking Treatment</h2><fieldset class="booking-services"><legend>Pilih layanan dan bahan opsional</legend><div id="booking-services"></div><p class="booking-addon-note">Bahan opsional menambah biaya sesuai harga yang tertera.</p></fieldset><input type="date" name="date" id="booking-date" required><input type="time" name="time" min="09:00" max="20:59" required><button>Pesan</button></form>
 <section class="card" id="booking-panel"><h2 id="booking-title">Booking Saya</h2><p id="booking-error" class="booking-error" role="alert" hidden></p><p class="booking-stock-note" data-role="kasir" hidden>Untuk booking menunggu, stok bahan habis pakai yang kurang akan ditandai merah. Stok dipotong saat booking dikonfirmasi.</p><div id="bk"></div></section>
 <section class="card" id="cashier-inventory-panel" data-role="kasir" hidden>
 <h2>Stok Barang</h2>
@@ -17,24 +17,24 @@
 </div>
 <div id="cashier-inventory-list"></div>
 </section>
-<section id="admin-categories" data-role="admin" hidden>
-<div class="page-hero"><span class="eyebrow">PANEL ADMIN</span><h1>Kelola Salon</h1><p>Pilih kategori untuk mengelola stok, keamanan, dan layanan.</p></div>
+<section id="admin-categories" hidden>
+<div class="page-hero"><span class="eyebrow">PANEL ADMIN</span><h1>Kelola Salon</h1><p>Pilih bagian sesuai peran admin.</p></div>
 <div class="admin-category-grid">
-<a class="admin-category-card" href="/admin/inventory"><span class="eyebrow">KATEGORI 1</span><h2>Stok Barang</h2><p>Kelola stok produk dan kebutuhan salon.</p><span class="admin-category-link">Buka stok barang →</span></a>
-<a class="admin-category-card" href="#security"><span class="eyebrow">KATEGORI 2</span><h2>Keamanan</h2><p>Backup database, ganti password, audit trail, data pengguna, dan monitoring keamanan.</p><span class="admin-category-link">Buka keamanan →</span></a>
-<a class="admin-category-card" href="#services"><span class="eyebrow">KATEGORI 3</span><h2>Kelola Layanan</h2><p>Tambah, ubah, dan hapus layanan salon.</p><span class="admin-category-link">Buka layanan →</span></a>
+<a class="admin-category-card" data-role="admin_operasional" href="/admin/inventory"><span class="eyebrow">ADMIN OPERASIONAL</span><h2>Stok Barang</h2><p>Kelola stok produk dan kebutuhan salon.</p><span class="admin-category-link">Buka stok barang →</span></a>
+<a class="admin-category-card" data-role="admin_keamanan" href="#security"><span class="eyebrow">ADMIN KEAMANAN</span><h2>Keamanan</h2><p>Backup dan restore database, audit trail, pengguna, serta monitoring keamanan.</p><span class="admin-category-link">Buka keamanan →</span></a>
+<a class="admin-category-card" data-role="admin_operasional" href="#services"><span class="eyebrow">ADMIN OPERASIONAL</span><h2>Kelola Layanan</h2><p>Tambah, ubah, dan hapus layanan serta bahan opsional.</p><span class="admin-category-link">Buka layanan →</span></a>
 </div>
 </section>
-<section class="admin-category-content" id="admin-security" data-role="admin" hidden>
+<section class="admin-category-content" id="admin-security" data-role="admin_keamanan" hidden>
 <a class="text-link admin-back-link" href="/dashboard">← Kembali ke kategori</a>
 <div class="page-hero"><span class="eyebrow">KATEGORI 2</span><h1>Keamanan</h1></div>
-<section class="card panic-card"><div><span class="eyebrow">DARURAT KEAMANAN</span><h2>Kunci semua sesi</h2><p>Logout semua perangkat yang sedang masuk, termasuk sesi ini. Semua pengguna perlu login ulang.</p></div><button class="panic-button" data-act="panic">Kunci Semua Sesi</button></section>
+<section class="card panic-card"><div><span class="eyebrow">DARURAT KEAMANAN</span><h2>Kunci sesi operasional dan kasir</h2><p>Sesi Admin Operasional (stok dan layanan) serta kasir akan berakhir. Admin Keamanan dan customer tetap bisa memakai sesi mereka.</p></div><button class="panic-button" data-act="panic">Kunci Sesi Operasional &amp; Kasir</button></section>
 <section class="card"><h2>Monitoring Keamanan</h2><div class="grid" id="st"></div></section>
 <section class="card"><h2>Data Pengguna (HP terenkripsi)</h2><div id="us"></div></section>
 <section class="card"><h2>Audit Trail</h2><button data-act="verify">Verifikasi Integritas Log</button><div id="au"></div></section>
-<section class="card"><h2>Backup Database</h2><button data-act="backup">Buat Backup + Checksum SHA-256</button><ul id="bkp"></ul></section>
+<section class="card"><h2>Backup Database</h2><p>Restore akan mengganti data dengan isi backup, membuat cadangan kondisi saat ini, dan meminta semua pengguna login ulang.</p><button data-act="backup">Buat Backup + Checksum SHA-256</button><ul id="bkp"></ul></section>
 </section>
-<section class="admin-category-content" id="admin-services-page" data-role="admin" hidden>
+<section class="admin-category-content" id="admin-services-page" data-role="admin_operasional" hidden>
 <a class="text-link admin-back-link" href="/dashboard">← Kembali ke kategori</a>
 <div class="page-hero"><span class="eyebrow">KATEGORI 3</span><h1>Kelola Layanan</h1></div>
 <section class="card"><div><h2>Kelola Layanan</h2><p>Tambah layanan, atur harga normal dan promo, atau unggah foto. Layanan dihapus dari katalog dengan konfirmasi password admin; riwayat booking tetap tersimpan.</p></div>
@@ -55,8 +55,8 @@
 </form>
 <div id="admin-services"></div></section>
 </section>
-<form class="card" id="f-pw"><h2>Ganti Password</h2><input type="password" name="oldPassword" placeholder="Password lama" required><input type="password" name="newPassword" placeholder="Password baru" required><button>Simpan</button></form></main>
+<form class="card password-card" id="f-pw"><h2>Ganti Password</h2><input type="password" name="oldPassword" placeholder="Password lama" required><input type="password" name="newPassword" placeholder="Password baru" required><button>Simpan</button></form></main>
 <dialog class="confirm-dialog booking-history-dialog" id="booking-history-dialog"><span class="eyebrow">RIWAYAT BOOKING</span><h2 id="booking-history-title">Riwayat booking</h2><div id="booking-history-list"></div><div class="dialog-actions"><button type="button" data-act="close-booking-history">Tutup</button></div></dialog>
 <dialog class="confirm-dialog" id="delete-service-dialog"><form id="f-delete-service" method="dialog"><span class="eyebrow">KONFIRMASI ADMIN</span><h2>Hapus layanan?</h2><p id="delete-service-name"></p><input type="hidden" name="serviceId"><label class="field-label" for="delete-admin-password">Masukkan password admin</label><input id="delete-admin-password" type="password" name="password" autocomplete="current-password" required><div class="dialog-actions"><button type="button" class="secondary-button" data-act="close-delete">Batal</button><button class="danger-button">Hapus layanan</button></div></form></dialog>
-<dialog class="confirm-dialog materials-dialog" id="service-materials-dialog"><form id="f-service-materials" method="dialog"><span class="eyebrow">KELOLA LAYANAN</span><h2>Barang dan jumlah pakai</h2><p id="service-materials-name"></p><input type="hidden" name="serviceId"><div id="service-material-choices" class="service-material-choices"></div><div class="dialog-actions"><button type="button" class="secondary-button" data-act="close-materials">Batal</button><button>Simpan Barang Layanan</button></div></form></dialog>
-<div id="toast" role="status" aria-live="polite" hidden></div><footer class="site-footer"><span>© 2026 Teletabis Salon</span><span>Waktunya merawat diri.</span></footer><script src="/app.js?v=booking-terminal-status-2"></script></body></html>
+<dialog class="confirm-dialog materials-dialog" id="service-materials-dialog"><form id="f-service-materials" method="dialog"><span class="eyebrow">KELOLA LAYANAN</span><h2>Bahan layanan</h2><p id="service-materials-name"></p><p>Pilih bahan wajib atau opsional. Bahan opsional akan ditawarkan ke customer dengan biaya tambahan dan jumlah stok yang ditentukan.</p><input type="hidden" name="serviceId"><div id="service-material-choices" class="service-material-choices"></div><div class="dialog-actions"><button type="button" class="secondary-button" data-act="close-materials">Batal</button><button>Simpan Bahan Layanan</button></div></form></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div><footer class="site-footer"><span>© 2026 Teletabis Salon</span><span>Waktunya merawat diri.</span></footer><script src="/app.js?v=backup-restore-optional-materials-2"></script></body></html>

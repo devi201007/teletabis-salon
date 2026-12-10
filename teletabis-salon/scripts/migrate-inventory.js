@@ -70,6 +70,28 @@ const tables=[
     PRIMARY KEY (booking_id,inventory_id),
     CONSTRAINT fk_booking_inventory_usage_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
     CONSTRAINT fk_booking_inventory_usage_inventory FOREIGN KEY (inventory_id) REFERENCES inventory(id) ON DELETE RESTRICT
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS service_optional_materials (
+    service_id BIGINT UNSIGNED NOT NULL,
+    inventory_id BIGINT UNSIGNED NOT NULL,
+    jumlah_pakai DECIMAL(10,2) UNSIGNED NOT NULL,
+    additional_price INT UNSIGNED NOT NULL,
+    PRIMARY KEY (service_id,inventory_id),
+    KEY idx_optional_material_inventory (inventory_id),
+    CONSTRAINT fk_optional_material_service FOREIGN KEY (service_id) REFERENCES services(id) ON DELETE CASCADE,
+    CONSTRAINT fk_optional_material_inventory FOREIGN KEY (inventory_id) REFERENCES inventory(id) ON DELETE RESTRICT,
+    CONSTRAINT chk_optional_material_quantity CHECK (jumlah_pakai > 0),
+    CONSTRAINT chk_optional_material_price CHECK (additional_price > 0)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS booking_optional_materials (
+    booking_id BIGINT UNSIGNED NOT NULL,
+    inventory_id BIGINT UNSIGNED NOT NULL,
+    nama_barang VARCHAR(160) NOT NULL,
+    jumlah_pakai DECIMAL(10,2) UNSIGNED NOT NULL,
+    additional_price INT UNSIGNED NOT NULL,
+    PRIMARY KEY (booking_id,inventory_id),
+    CONSTRAINT fk_booking_optional_material_booking FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
+    CONSTRAINT fk_booking_optional_material_inventory FOREIGN KEY (inventory_id) REFERENCES inventory(id) ON DELETE RESTRICT
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`
 ];
 
@@ -95,9 +117,26 @@ async function main(){
     if(!Number(reasonColumns[0].count)){
       await connection.query('ALTER TABLE bookings ADD COLUMN rejection_reason VARCHAR(500) NULL AFTER stok_dipotong')
     }
+    const [roleColumns]=await connection.execute(
+      "SELECT COLUMN_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='users' AND COLUMN_NAME='role'"
+    );
+    const roleType=String(roleColumns[0]?.COLUMN_TYPE||'');
+    if(!roleType.includes("'admin_operasional'")||!roleType.includes("'admin_keamanan'")||roleType.includes("'admin'")){
+      await connection.query("ALTER TABLE users MODIFY COLUMN role ENUM('customer','kasir','admin','admin_operasional','admin_keamanan') NOT NULL DEFAULT 'customer'");
+      await connection.query("UPDATE users SET role='admin_operasional' WHERE role='admin'");
+      await connection.query("ALTER TABLE users MODIFY COLUMN role ENUM('customer','kasir','admin_operasional','admin_keamanan') NOT NULL DEFAULT 'customer'")
+    }
     for(const sql of tables)await connection.query(sql);
     await connection.query("ALTER TABLE inventory_logs MODIFY COLUMN tipe ENUM('masuk','keluar','koreksi','dibuat') NOT NULL");
-    console.log('Migrasi stok dan alasan penolakan booking berhasil diterapkan.');
+    await connection.execute(
+      "INSERT INTO users(name,email,phone_enc,pass_hash,role,pw_changed) SELECT 'Admin Keamanan','keamanan@teletabis.id',NULL,'$2a$10$qSN8Zxrlb7gnjQRaQdtDhe5RNV.Gl7uhET4g04fWbAW7n8uuiaDAy','admin_keamanan',? WHERE NOT EXISTS (SELECT 1 FROM users WHERE role='admin_keamanan')",
+      [Date.now()]
+    );
+    await connection.execute(
+      "INSERT INTO pw_history(user_id,hash) SELECT id,pass_hash FROM users WHERE email=? AND role='admin_keamanan' AND NOT EXISTS (SELECT 1 FROM pw_history WHERE user_id=users.id)",
+      ['keamanan@teletabis.id']
+    );
+    console.log('Migrasi stok, bahan opsional, role admin, dan snapshot booking berhasil diterapkan.');
   }finally{
     if(connection)connection.release();
     await pool.end()
